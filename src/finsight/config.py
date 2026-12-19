@@ -1,3 +1,4 @@
+from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -15,3 +16,9 @@ class Settings(BaseSettings):
     finsight_env: str = "local"     # which environment we're in (local, dev, prod)
     requests_per_minute: int = 20   # rate limit for questions
     database_url: str               # no default: FinSight can't start without it
+
+    # SecretStr hides the key: printing it shows '**********' instead of the real
+    # value, so it can't leak into logs or error messages by accident.
+    # To use the real key, call settings.google_api_key.get_secret_value().
+    google_api_key: SecretStr
+    llm_model: str = "gemini-3.8-flash"  # which Gemini model answers questions
