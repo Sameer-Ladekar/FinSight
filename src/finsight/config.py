@@ -6,3 +6,4 @@ class Settings(BaseSettings):
 
     finsight_env: str = "local"
     requests_per_minute: int = 20
+    database_url: str
