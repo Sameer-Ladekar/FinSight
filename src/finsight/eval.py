@@ -1,0 +1,90 @@
+"""
+    uv run python -m finsight.eval
+
+Runs every question in eval/questions.csv through the graph and prints a scorecard.
+
+What we measure for each question:
+  retrieved  - did search find a page that contains the expected number?
+  correct    - does the answer contain the expected number?
+  cited      - does the answer cite a page that really contains that number?
+  refused    - did it refuse when it should (and NOT refuse when it shouldn't)?
+"""
+
+import csv
+import time
+from pathlib import Path
+
+from finsight.graph import REFUSAL, build_graph
+
+QUESTIONS_FILE = Path(__file__).resolve().parents[2] / "eval" / "questions.csv"
+
+# Gemini's free tier allows 15 requests per minute, so we wait a little
+# between questions to stay under that limit.
+PAUSE_SECONDS = 5
+
+
+def score(row, result):
+    answer = result["answer"]
+    refused = REFUSAL in answer
+
+    # Questions FinSight must refuse: the only thing that matters is that it refused.
+    if row["expected"] == "REFUSE":
+        return {"refused_ok": refused}
+
+    # The same number is often printed on more than one page (e.g. a headline AND
+    # a table), so any page that really contains the number counts.
+    retrieved = False
+    cited = False
+    for ticker, quarter, page, text in result["pages"]:
+        if ticker == row["company"] and row["expected"] in text:
+            retrieved = True                        # search found a page with the answer
+            # No brackets in the check, so a combined citation like
+            # "[TCS Q2 FY27, page 1; TCS Q2 FY27, page 9]" also counts.
+            if f"{ticker} {quarter}, page {page}" in answer:
+                cited = True                        # and the answer cites that page
+
+    return {
+        "retrieved": retrieved,
+        "correct": row["expected"] in answer,
+        "cited": cited,
+        "refused_ok": not refused,  # it should have answered, not refused
+    }
+
+
+def main():
+    rows = list(csv.DictReader(open(QUESTIONS_FILE, encoding="utf-8")))
+    graph = build_graph()
+    results = []
+
+    for row in rows:
+        time.sleep(PAUSE_SECONDS)
+        start = time.perf_counter()
+        result = graph.invoke({"question": row["question"], "tries": 0})
+        seconds = time.perf_counter() - start
+
+        checks = score(row, result)
+        results.append((row, checks, seconds))
+
+        marks = "  ".join(f"{name}={'Y' if ok else 'N'}" for name, ok in checks.items())
+        print(f"{row['type']:<12} {row['company']:<8} {marks:<52} {seconds:4.1f}s  {row['question']}")
+        if not all(checks.values()):
+            print(f"{'':12} expected {row['expected']} (page {row['page'] or '-'}), got: {result['answer'][:120]}")
+
+    # --- Scorecard ---------------------------------------------------------
+    print("\nSCORECARD")
+    for metric in ["retrieved", "correct", "cited", "refused_ok"]:
+        scored = [checks[metric] for row, checks, s in results if metric in checks]
+        print(f"  {metric:<11} {sum(scored):>2}/{len(scored)}")
+
+    print("\nBy question type (all checks passed):")
+    for qtype in sorted({row["type"] for row in rows}):
+        group = [all(checks.values()) for row, checks, s in results if row["type"] == qtype]
+        print(f"  {qtype:<12} {sum(group)}/{len(group)}")
+
+    total = sum(all(checks.values()) for row, checks, s in results)
+    average = sum(s for row, checks, s in results) / len(results)
+    print(f"\nTOTAL: {total}/{len(results)} fully correct   average time: {average:.1f}s per question")
+
+
+if __name__ == "__main__":
+    main()
