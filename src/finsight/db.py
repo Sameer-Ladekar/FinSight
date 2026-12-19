@@ -1,11 +1,15 @@
+"""Everything that talks to the FinSight Postgres database (hosted on Neon)."""
+
 from pathlib import Path
 
-import psycopg
+import psycopg  # the library that lets Python talk to Postgres
 
 from finsight.config import Settings
 
+# Path to schema.sql, which sits in the same folder as this file.
 SCHEMA_FILE = Path(__file__).parent / "schema.sql"
 
+# The 5 companies in the MVP, as (ticker, full name, sector).
 COMPANIES = [
     ("TCS", "Tata Consultancy Services", "IT Services"),
     ("INFY", "Infosys", "IT Services"),
@@ -16,30 +20,40 @@ COMPANIES = [
 
 
 def connect() -> psycopg.Connection:
+    """Open a new connection to the database, using DATABASE_URL from .env."""
     return psycopg.connect(Settings().database_url)
 
 
 def database_version() -> str:
+    """Ask Postgres which version it is. A quick way to prove the connection works."""
+    # "with" closes the connection automatically when the block ends.
     with connect() as conn:
-        row = conn.execute("SELECT version()").fetchone()
-    return row[0]
+        row = conn.execute("SELECT version()").fetchone()  # fetchone() = first row
+    return row[0]  # the row is a tuple; the version text is its first item
 
 
 def create_tables() -> None:
+    """Run schema.sql. Safe to call every time, thanks to IF NOT EXISTS."""
     with connect() as conn:
         conn.execute(SCHEMA_FILE.read_text(encoding="utf-8"))
+    # Leaving the "with" block without an error commits (saves) the changes.
 
 
 def seed_companies() -> None:
+    """Insert the 5 companies. Ones already there are skipped, so no duplicates."""
     with connect() as conn:
         for ticker, name, sector in COMPANIES:
             conn.execute(
+                # %s are placeholders: psycopg fills them in safely,
+                # which protects against SQL injection.
                 "INSERT INTO companies (ticker, name, sector) VALUES (%s, %s, %s) "
+                # If this ticker already exists, do nothing instead of failing.
                 "ON CONFLICT (ticker) DO NOTHING",
                 (ticker, name, sector),
             )
 
 
 def list_companies() -> list[tuple]:
+    """Return every company as (id, ticker, name), in id order."""
     with connect() as conn:
         return conn.execute("SELECT id, ticker, name FROM companies ORDER BY id").fetchall()
