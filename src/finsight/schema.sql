@@ -35,3 +35,22 @@ CREATE TABLE IF NOT EXISTS pages (
     text         TEXT NOT NULL,                                    -- the words on that page
     UNIQUE (document_id, page_number)                              -- a page can't be stored twice
 );
+
+-- Where a page's text came from: 'text' = read straight from the PDF,
+-- 'vision' = Gemini read it from a picture of the page (could misread a digit).
+ALTER TABLE pages ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'text';
+
+-- pgvector: lets Postgres store embeddings and find the closest ones.
+CREATE EXTENSION IF NOT EXISTS vector;
+
+-- One row = one small piece ("chunk") of a page, with its embedding.
+-- An embedding is a list of 384 numbers that captures what the text MEANS,
+-- so "sales" and "revenue" end up close together even though the words differ.
+CREATE TABLE IF NOT EXISTS chunks (
+    id            BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    page_id       BIGINT NOT NULL REFERENCES pages(id),   -- which page this piece came from
+    chunk_number  INTEGER NOT NULL,                       -- 1, 2, 3, ... within that page
+    text          TEXT NOT NULL,                          -- the piece of text itself
+    embedding     vector(384) NOT NULL,                   -- its meaning, as 384 numbers
+    UNIQUE (page_id, chunk_number)                        -- a piece can't be stored twice
+);

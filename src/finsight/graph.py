@@ -4,9 +4,11 @@
 
 import re
 import sys
+import time
 from typing import TypedDict
 
 from google import genai
+from google.genai import errors
 from langgraph.graph import END, START, StateGraph
 
 from finsight.config import Settings
@@ -101,7 +103,16 @@ def generate(state):
     # Send it to Gemini.
     settings = Settings()
     client = genai.Client(api_key=settings.google_api_key.get_secret_value())
-    response = client.models.generate_content(model=settings.llm_model, contents=prompt)
+    # Gemini is sometimes overloaded (error 503), so try up to 3 times, waiting a bit in between.
+    for attempt in range(3):
+        try:
+            response = client.models.generate_content(model=settings.llm_model, contents=prompt)
+            break
+        except errors.ServerError:
+            if attempt == 2:
+                raise
+            print("  Gemini is busy, trying again in 20 seconds...")
+            time.sleep(20)
 
     return {"answer": response.text.strip(), "tries": state["tries"] + 1}
 
