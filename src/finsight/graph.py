@@ -19,7 +19,8 @@ RULES = """You are FinSight, a research assistant for Indian listed companies.
 3. Copy numbers exactly as they appear, with their units (for example ₹ crore or %). Do not round them or calculate new numbers.
 4. If the pages do not contain the answer, reply exactly: "I couldn't find that in the documents I have." Do not guess.
 5. This is research only. Never give investment advice or say whether to buy, sell or hold any stock.
-6. Keep answers short: 1 to 3 sentences."""
+6. Keep answers short: 1 to 3 sentences.
+7. When comparing companies, only name a winner if you found the number for EVERY company. If one is missing, say which one is missing instead of picking a winner."""
 
 REFUSAL = "I couldn't find that in the documents I have."
 MAX_TRIES = 2
@@ -36,24 +37,29 @@ COMPANY_NAMES = {
     "tech mahindra": "TECHM",
     "techm": "TECHM",
 }
+ALL_COMPANIES = ["TCS", "INFY", "WIPRO", "HCLTECH", "TECHM"]
 
 
 # What the graph carries from one step to the next.
 class State(TypedDict):
     question: str
-    company: str | None
+    companies: list
     pages: list
     answer: str
     tries: int
 
 
 def find_company(state):
-    # Look for a company name in the question. None means "no company named".
+    # Collect EVERY company named in the question, e.g. "Infosys or Wipro" -> ["INFY", "WIPRO"].
+    # If none is named ("Which company had the highest revenue?"), use all 5.
     question = state["question"].lower()
+    companies = []
     for name, ticker in COMPANY_NAMES.items():
-        if name in question:
-            return {"company": ticker}
-    return {"company": None}
+        if name in question and ticker not in companies:  # "hcl" and "hcltech" are the same company
+            companies.append(ticker)
+    if not companies:
+        companies = ALL_COMPANIES
+    return {"companies": companies}
 
 
 def retrieve(state):
@@ -61,21 +67,25 @@ def retrieve(state):
     words = re.findall(r"\w+", state["question"].lower())
     query = " | ".join(words)
 
-    # Find the 3 pages that match the most words.
-    # If a company was named, only look at that company's pages.
+    # Find the pages of ONE company that match the most words.
     sql = """
         SELECT companies.ticker, documents.quarter, pages.page_number, pages.text
         FROM pages
         JOIN documents ON documents.id = pages.document_id
         JOIN companies ON companies.id = documents.company_id
         WHERE to_tsvector('english', pages.text) @@ to_tsquery('english', %s)
-          AND (%s::text IS NULL OR companies.ticker = %s)
+          AND companies.ticker = %s
         ORDER BY ts_rank(to_tsvector('english', pages.text), to_tsquery('english', %s)) DESC
-        LIMIT 3
+        LIMIT %s
     """
-    company = state["company"]
+
+    # Search each company separately and keep its best 3 pages,
+    # so every company in a comparison gets a fair chance to be seen.
+    pages_each = 3
+    pages = []
     with connect() as conn:
-        pages = conn.execute(sql, (query, company, company, query)).fetchall()
+        for ticker in state["companies"]:
+            pages += conn.execute(sql, (query, ticker, query, pages_each)).fetchall()
 
     return {"pages": pages}
 
@@ -137,7 +147,7 @@ if __name__ == "__main__":
     result = build_graph().invoke({"question": question, "tries": 0})
 
     print("Question:", question)
-    print("Company:", result["company"] or "(none named, searched all)")
+    print("Companies:", result["companies"])
     print("Pages:", [f"{ticker} p{page_number}" for ticker, quarter, page_number, text in result["pages"]])
     print("Tries:", result["tries"])
     print("Answer:", result["answer"])

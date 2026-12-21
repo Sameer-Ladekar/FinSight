@@ -25,6 +25,6 @@ if __name__ == "__main__":
     print(f"Gemini took {time.perf_counter() - start:.2f}s")
 
     print("Question:", question)
-    print("Company:", state["company"] or "(none named, searched all)")
+    print("Companies:", state["companies"])
     print("Pages:", [f"{ticker} p{page_number}" for ticker, quarter, page_number, text in state["pages"]])
     print("Answer:", state["answer"])
