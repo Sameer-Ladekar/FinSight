@@ -13,6 +13,7 @@ from langgraph.graph import END, START, StateGraph
 
 from finsight.config import Settings
 from finsight.db import connect
+from finsight.embed import semantic_search
 
 
 RULES = """You are FinSight, a research assistant for Indian listed companies.
@@ -69,27 +70,65 @@ def retrieve(state):
     words = re.findall(r"\w+", state["question"].lower())
     query = " | ".join(words)
 
-    # Find the pages of ONE company that match the most words.
-    sql = """
-        SELECT companies.ticker, documents.quarter, pages.page_number, pages.text
+    # Keyword search: the pages of ONE company that match the most words.
+    keyword_sql = """
+        SELECT companies.ticker, pages.page_number
         FROM pages
         JOIN documents ON documents.id = pages.document_id
         JOIN companies ON companies.id = documents.company_id
         WHERE to_tsvector('english', pages.text) @@ to_tsquery('english', %s)
           AND companies.ticker = %s
         ORDER BY ts_rank(to_tsvector('english', pages.text), to_tsquery('english', %s)) DESC
-        LIMIT %s
+        LIMIT 3
+    """
+    # Once we know which pages we want, load their text (and quarter, for the citation label).
+    page_sql = """
+        SELECT companies.ticker, documents.quarter, pages.page_number, pages.text
+        FROM pages
+        JOIN documents ON documents.id = pages.document_id
+        JOIN companies ON companies.id = documents.company_id
+        WHERE companies.ticker = %s AND pages.page_number = %s
     """
 
-    # Search each company separately and keep its best 3 pages,
-    # so every company in a comparison gets a fair chance to be seen.
-    pages_each = 3
+    # Search each company separately, so every company in a comparison gets a fair chance.
+    # For each company we search two ways and merge the results ("hybrid search"):
+    #   keyword search -> good at exact words ("EBITDA", "35,620")
+    #   meaning search -> good at different words with the same meaning ("sales" = "revenue")
+    # Both give a list of (ticker, page_number), best first.
     pages = []
     with connect() as conn:
         for ticker in state["companies"]:
-            pages += conn.execute(sql, (query, ticker, query, pages_each)).fetchall()
+            keyword_pages = conn.execute(keyword_sql, (query, ticker, query)).fetchall()
+            meaning_pages = [(t, page) for t, page, text, distance in semantic_search(state["question"], [ticker], 3)]
+
+            for page_ticker, page_number in merge_results(keyword_pages, meaning_pages):
+                pages.append(conn.execute(page_sql, (page_ticker, page_number)).fetchone())
 
     return {"pages": pages}
+
+
+def merge_results(keyword_pages, meaning_pages, limit=4):
+    """
+    Combine the two search results into one list: keyword pages first, then meaning pages,
+    with no page twice, and at most `limit` pages.
+
+    Example:
+        keyword_pages = [("HCLTECH", 3), ("HCLTECH", 7)]
+        meaning_pages = [("HCLTECH", 5), ("HCLTECH", 3)]
+        merge_results(keyword_pages, meaning_pages)
+        -> [("HCLTECH", 3), ("HCLTECH", 7), ("HCLTECH", 5)]
+    """
+    result = []
+
+    for page in keyword_pages:
+        if page not in result:
+            result.append(page)
+
+    for page in meaning_pages:
+        if page not in result:
+            result.append(page)
+
+    return result[:limit]
 
 
 def generate(state):

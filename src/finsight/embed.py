@@ -15,6 +15,7 @@ from finsight.db import connect, create_tables
 MODEL_NAME = "BAAI/bge-small-en-v1.5"   # small English model, 384 numbers per text
 CHUNK_SIZE = 800                        # about 800 characters per chunk
 OVERLAP = 100                           # each chunk repeats the last ~100 characters of the one before
+MIN_CHUNK_LENGTH = 100                  # chunks with less text than this (after the label) are skipped in search
 
 # BGE models work better when the QUESTION (not the chunks) starts with this sentence.
 QUERY_PREFIX = "Represent this sentence for searching relevant passages: "
@@ -90,11 +91,14 @@ def semantic_search(question, tickers, limit=3):
         JOIN documents ON documents.id = pages.document_id
         JOIN companies ON companies.id = documents.company_id
         WHERE companies.ticker = ANY(%s)
+          -- skip tiny chunks (like an almost-empty cover page): count only the text
+          -- AFTER the "[TICKER QUARTER, page N]" label line
+          AND length(chunks.text) - position(E'\n' in chunks.text) >= %s
         ORDER BY distance
         LIMIT %s
     """
     with connect() as conn:
-        return conn.execute(sql, (question_vector, tickers, limit)).fetchall()
+        return conn.execute(sql, (question_vector, tickers, MIN_CHUNK_LENGTH, limit)).fetchall()
 
 
 if __name__ == "__main__":
