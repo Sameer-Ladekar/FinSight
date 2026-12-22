@@ -8,7 +8,7 @@ import time
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from finsight.graph import build_graph
 
@@ -26,12 +26,22 @@ app.add_middleware(
 graph = build_graph()
 
 
+
 # What the request body must look like: {"question": "..."}
 class AskRequest(BaseModel):
-    question: str
+    question: str=Field(min_length=5,max_length=300)
 
 
-@app.post("/ask")
+class AskResponse(BaseModel):
+    question: str=Field(min_length=5,max_length=300)
+    companies: list[str]
+    answer: str
+    pages: list[str]
+    tries: int
+    seconds: float
+
+
+@app.post("/ask", response_model=AskResponse)
 def ask(request: AskRequest):
     question = request.question.strip()
     if not question:
@@ -56,3 +66,8 @@ def ask(request: AskRequest):
 # It should return {"status": "ok"}, so we can check the server is running.
 # Hint: look at how /ask is written above, but use @app.get instead of @app.post.
 # ---------------------------------------------------------------------------
+@app.get("/health")
+def health():
+    return {
+    "status" : "ok"
+    }

@@ -50,6 +50,7 @@ class State(TypedDict):
     pages: list
     answer: str
     tries: int
+    unverified_numbers: list
 
 
 def find_company(state):
@@ -156,9 +157,77 @@ def generate(state):
     return {"answer": response.text.strip(), "tries": state["tries"] + 1}
 
 
+def find_citations(answer):
+    # Pull the sources out of the answer.
+    # "[TCS Q2 FY27, page 1]"                      -> [("TCS", 1)]
+    # "[TCS Q2 FY27, page 1; TCS Q2 FY27, page 9]" -> [("TCS", 1), ("TCS", 9)]
+    # "[HCLTECH Q2 FY27, pages 6 and 7]"           -> [("HCLTECH", 6), ("HCLTECH", 7)]
+    citations = []
+    for bracket in re.findall(r"\[([^\]]*)\]", answer):          # the text inside each [ ... ]
+        for part in bracket.split(";"):                          # several sources in one bracket
+            match = re.search(r"([A-Z]+)\s+Q\d\s+FY\d+,\s*pages?\s+(.+)", part.strip())
+            if match:
+                ticker = match.group(1)
+                for page in re.findall(r"\d+", match.group(2)):  # "6 and 7" -> 6, 7
+                    citations.append((ticker, int(page)))
+    return citations
+
+
+def find_numbers(answer):
+    # Pull the numbers out of the answer, e.g. "₹35,620 crore ... 24.5%" -> ["35,620", "24.5"]
+    # First remove the parts that contain numbers we DON'T want to check:
+    text = re.sub(r"\[[^\]]*\]", " ", answer)          # the citations, e.g. [TCS Q2 FY27, page 1]
+    text = re.sub(r"\b(Q[1-4]|FY\d{2,4})\b", " ", text)  # quarter names like Q2 and FY27
+    # A number = digits, maybe with commas inside (35,620 or 1,58,020), maybe with decimals (24.5)
+    return re.findall(r"\d+(?:,\d+)*(?:\.\d+)?", text)
+
+
+def is_number_on_page(number, page_text):
+    """
+    Return True if the number appears in the page text, otherwise False.
+
+    Remove the commas from BOTH the number and the page text first, because the same
+    number can be written in different ways: "35,620" in the answer, "35620" on the page.
+
+    Examples:
+        is_number_on_page("35,620", "Revenue ₹35,620Cr")  -> True
+        is_number_on_page("35620", "Revenue ₹35,620Cr")   -> True
+        is_number_on_page("99,999", "Revenue ₹35,620Cr")  -> False
+    """
+    clean_number = number.replace(",", "")
+    clean_page = page_text.replace(",", "")
+    return clean_number in clean_page
+
+
+def verify(state):
+    # Check every number in the answer against the pages it cites.
+    # A number counts as verified if it appears on at least one of the cited pages.
+    answer = state["answer"]
+    if REFUSAL in answer:
+        return {"unverified_numbers": []}
+
+    # The text of every page the answer cites.
+    cited = find_citations(answer)
+    cited_texts = [text for ticker, quarter, page_number, text in state["pages"] if (ticker, page_number) in cited]
+
+    unverified = []
+    for number in find_numbers(answer):
+        found = False
+        for text in cited_texts:
+            if is_number_on_page(number, text):
+                found = True
+        if not found:
+            unverified.append(number)
+
+    return {"unverified_numbers": unverified}
+
+
 def is_answer_ok(state):
     answer = state["answer"]
-    if REFUSAL in answer or ", page " in answer:
+    if REFUSAL in answer:
+        return "yes"
+    # OK only if it cites a page AND every number in it was found on a cited page.
+    if ", page " in answer and not state["unverified_numbers"]:
         return "yes"
     if state["tries"] < MAX_TRIES:
         return "try again"
@@ -166,7 +235,8 @@ def is_answer_ok(state):
 
 
 def refuse(state):
-    # An answer without a page number can't be checked, so we don't show it.
+    # An answer without a page number, or with a number we couldn't find on its page,
+    # can't be trusted, so we don't show it.
     return {"answer": REFUSAL}
 
 
@@ -176,13 +246,15 @@ def build_graph():
     graph.add_node("find_company", find_company)
     graph.add_node("retrieve", retrieve)
     graph.add_node("generate", generate)
+    graph.add_node("verify", verify)
     graph.add_node("refuse", refuse)
 
     graph.add_edge(START, "find_company")
     graph.add_edge("find_company", "retrieve")
     graph.add_edge("retrieve", "generate")
+    graph.add_edge("generate", "verify")      # check the numbers before deciding
     graph.add_conditional_edges(
-        "generate",
+        "verify",
         is_answer_ok,
         {"yes": END, "try again": "generate", "no": "refuse"},
     )
@@ -200,4 +272,5 @@ if __name__ == "__main__":
     print("Companies:", result["companies"])
     print("Pages:", [f"{ticker} p{page_number}" for ticker, quarter, page_number, text in result["pages"]])
     print("Tries:", result["tries"])
+    print("Unverified numbers:", result["unverified_numbers"])
     print("Answer:", result["answer"])
