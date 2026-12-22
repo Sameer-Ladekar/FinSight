@@ -4,10 +4,12 @@
 Then open http://localhost:8000/docs to try it in the browser.
 """
 
+import json
 import time
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from finsight.graph import build_graph
@@ -24,6 +26,18 @@ app.add_middleware(
 
 # Build the graph once when the server starts, not on every question.
 graph = build_graph()
+
+# A friendly message for each step of the graph, shown on the website while that step runs.
+STEP_MESSAGES = {
+    "find_company": "Finding the companies in your question...",
+    "retrieve": "Searching the filings for the right pages...",
+    "generate": "Writing the answer with citations...",
+    "verify": "Checking every number against its cited page...",
+}
+
+# Which step comes after which. The graph tells us about a step only AFTER it has finished,
+# so when one step finishes we announce the NEXT one (that's what the user is waiting for).
+NEXT_STEP = {"find_company": "retrieve", "retrieve": "generate", "generate": "verify"}
 
 
 
@@ -59,6 +73,55 @@ def ask(request: AskRequest):
         "tries": result["tries"],
         "seconds": round(seconds, 2),
     }
+
+
+def sse(event, data):
+    # One Server-Sent Event: an "event:" line, a "data:" line, then a blank line.
+    # ensure_ascii=False keeps symbols like ₹ as they are.
+    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+@app.post("/ask/stream")
+def ask_stream(request: AskRequest):
+    # Like /ask, but sends a message after EACH step, so the website can show progress
+    # ("Searching the filings...") instead of a blank screen while it waits.
+    question = request.question.strip()
+    if not question:
+        raise HTTPException(status_code=400, detail="Question is empty.")
+
+    def events():
+        start = time.perf_counter()
+        state = {"question": question, "tries": 0}
+        try:
+            # Announce the first step straight away, before anything runs.
+            yield sse("step", {"node": "find_company", "message": STEP_MESSAGES["find_company"]})
+
+            # stream_mode="updates" gives us {node_name: what_that_node_changed} after every step.
+            for update in graph.stream(state, stream_mode="updates"):
+                for node, changes in update.items():
+                    state.update(changes or {})     # keep track of the full state as we go
+                    next_node = NEXT_STEP.get(node)
+                    if next_node:                   # after verify there's no next step to announce
+                        yield sse("step", {"node": next_node, "message": STEP_MESSAGES[next_node]})
+
+            # All steps done: send the final answer, same fields as /ask.
+            yield sse("answer", {
+                "question": question,
+                "companies": state["companies"],
+                "answer": state["answer"],
+                "pages": [f"{ticker} p{page_number}" for ticker, quarter, page_number, text in state["pages"]],
+                "tries": state["tries"],
+                "seconds": round(time.perf_counter() - start, 2),
+            })
+        except Exception:
+            # Something went wrong (e.g. Gemini was down). Send a short, safe message, never the details.
+            yield sse("error", {"message": "Sorry, something went wrong while answering. Please try again."})
+
+    return StreamingResponse(
+        events(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},  # send each event right away
+    )
 
 
 # ---------------------------------------------------------------------------
