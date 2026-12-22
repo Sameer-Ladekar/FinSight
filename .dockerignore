@@ -1,0 +1,8 @@
+# These files and folders never go into the Docker image (secrets, local junk, big data).
+.env
+.venv
+.git
+data/
+__pycache__/
+*.pdf
+eval/results*

@@ -6,6 +6,7 @@ embedding (384 numbers that capture its meaning) and saves them in the chunks ta
 The embedding model runs on this laptop: free, private, no rate limits.
 """
 
+import os    # to read the FASTEMBED_CACHE setting
 import time
 
 from fastembed import TextEmbedding
@@ -21,7 +22,8 @@ MIN_CHUNK_LENGTH = 100                  # chunks with less text than this (after
 QUERY_PREFIX = "Represent this sentence for searching relevant passages: "
 
 # Load the model once (the first time, it downloads ~100 MB).
-model = TextEmbedding(MODEL_NAME)
+# FASTEMBED_CACHE is set in the Docker image; on the laptop it's not set, so the default folder is used.
+model = TextEmbedding(MODEL_NAME, cache_dir=os.environ.get("FASTEMBED_CACHE"))
 
 
 def split_into_chunks(text):
