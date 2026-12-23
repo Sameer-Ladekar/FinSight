@@ -2,10 +2,11 @@
     uv run python -m finsight.graph "What was TCS revenue in Q2 FY27?"
 """
 
+import operator
 import re
 import sys
 import time
-from typing import TypedDict
+from typing import Annotated, TypedDict
 
 import httpx2
 from dotenv import load_dotenv
@@ -90,6 +91,13 @@ class State(TypedDict):
     answer: str
     tries: int
     unverified_numbers: list
+    # Used only by the multi-agent path (see agents.py):
+    metric: str                                   # what to look up, e.g. "revenue"
+    tasks: list                                   # one task per (company, quarter)
+    findings: Annotated[list, operator.add]       # researchers ADD their results to this list
+    facts: list                                   # the final result per task, after the critic
+    retry_tasks: list                             # tasks the critic sends back for one more try
+    computed_numbers: list                        # numbers our code calculated (growth %, etc.)
 
 
 def find_company(state):
@@ -222,16 +230,18 @@ def generate(state):
 
 
 @traceable(run_type="llm", name="gemini")   # LangSmith shows the full prompt, the answer and the time taken
-def ask_gemini(prompt):
+def ask_gemini(prompt, json_output=False):
+    # json_output=True asks Gemini to reply with JSON only (used by the multi-agent path in agents.py).
     settings = Settings()
     client = genai.Client(
         api_key=settings.google_api_key.get_secret_value(),
         http_options=types.HttpOptions(timeout=GEMINI_TIMEOUT_MS),
     )
+    config = types.GenerateContentConfig(response_mime_type="application/json") if json_output else None
     # Gemini is sometimes overloaded (503) or too slow (timeout), so try up to 3 times, waiting a bit in between.
     for attempt in range(3):
         try:
-            response = client.models.generate_content(model=settings.llm_model, contents=prompt)
+            response = client.models.generate_content(model=settings.llm_model, contents=prompt, config=config)
             break
         except GEMINI_BUSY_ERRORS:
             if attempt == 2:
@@ -295,8 +305,14 @@ def verify(state):
     cited = find_citations(answer)
     cited_texts = [text for ticker, quarter, page_number, text in state["pages"] if (ticker, quarter, page_number) in cited]
 
+    # Numbers our own code calculated (e.g. "1.3" for growth in the multi-agent path) are not
+    # printed on any page, so they are trusted without a page check.
+    computed = state.get("computed_numbers") or []
+
     unverified = []
     for number in find_numbers(answer):
+        if number in computed:
+            continue
         found = False
         for text in cited_texts:
             if is_number_on_page(number, text):
@@ -326,16 +342,33 @@ def refuse(state):
 
 
 def build_graph():
+    # agents.py uses helpers from this file, so we import it here (inside the function),
+    # after this file has finished loading. Importing it at the top would be a circle.
+    from finsight.agents import critic, next_after_critic, planner, researcher, route_question, send_researchers, writer
+
     graph = StateGraph(State)
 
     graph.add_node("find_company", find_company)
+
+    # Single-agent path (simple questions): retrieve -> generate -> verify
     graph.add_node("retrieve", retrieve)
     graph.add_node("generate", generate)
     graph.add_node("verify", verify)
+
+    # Multi-agent path (comparisons and growth): planner -> researchers -> critic -> writer -> verify
+    graph.add_node("planner", planner)
+    graph.add_node("researcher", researcher)
+    graph.add_node("critic", critic)
+    graph.add_node("writer", writer)
+    graph.add_node("verify_writer", verify)   # the same number check, for the writer's answer
+
     graph.add_node("refuse", refuse)
 
     graph.add_edge(START, "find_company")
-    graph.add_edge("find_company", "retrieve")
+    # The router: plain code decides which path the question takes.
+    graph.add_conditional_edges("find_company", route_question, {"single": "retrieve", "multi": "planner"})
+
+    # Single-agent path
     graph.add_edge("retrieve", "generate")
     graph.add_edge("generate", "verify")      # check the numbers before deciding
     graph.add_conditional_edges(
@@ -343,6 +376,19 @@ def build_graph():
         is_answer_ok,
         {"yes": END, "try again": "generate", "no": "refuse"},
     )
+
+    # Multi-agent path. send_researchers starts one researcher per task, all at the same time.
+    graph.add_conditional_edges("planner", send_researchers, ["researcher"])
+    graph.add_edge("researcher", "critic")   # the critic waits until every researcher is done
+    # The critic either sends some researchers back for one more try, or moves on to the writer.
+    graph.add_conditional_edges("critic", next_after_critic, ["researcher", "writer"])
+    graph.add_edge("writer", "verify_writer")
+    graph.add_conditional_edges(
+        "verify_writer",
+        is_answer_ok,
+        {"yes": END, "try again": "writer", "no": "refuse"},
+    )
+
     graph.add_edge("refuse", END)
 
     return graph.compile()

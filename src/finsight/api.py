@@ -12,6 +12,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from finsight.agents import route_question
 from finsight.graph import build_graph
 
 app = FastAPI(title="FinSight")
@@ -33,11 +34,41 @@ STEP_MESSAGES = {
     "retrieve": "Searching the filings for the right pages...",
     "generate": "Writing the answer with citations...",
     "verify": "Checking every number against its cited page...",
+    # multi-agent path (comparisons and growth questions)
+    "planner": "Planning: splitting the question into one task per company and quarter...",
+    "researcher": "Researching {ticker} {quarter}...",     # filled in per task
+    "critic": "Double-checking every number against its page...",
+    "writer": "Calculating and writing the comparison...",
+    "verify_writer": "Checking every number in the final answer...",
 }
 
 # Which step comes after which. The graph tells us about a step only AFTER it has finished,
 # so when one step finishes we announce the NEXT one (that's what the user is waiting for).
-NEXT_STEP = {"find_company": "retrieve", "retrieve": "generate", "generate": "verify"}
+NEXT_STEP = {"retrieve": "generate", "generate": "verify", "writer": "verify_writer"}
+
+
+def next_steps(node, state, announced):
+    # Returns the messages to show after `node` finished: a list of (next_node, message).
+    if node == "find_company":
+        # The router decides the path, so ask it which way this question goes.
+        next_node = "planner" if route_question(state) == "multi" else "retrieve"
+        return [(next_node, STEP_MESSAGES[next_node])]
+    if node == "planner":
+        return [("researcher", STEP_MESSAGES["researcher"].format(**task)) for task in state["tasks"]]
+    if node == "researcher":
+        # Many researchers run at once; announce the critic only once, when the first one finishes.
+        if "critic" in announced:
+            return []
+        return [("critic", STEP_MESSAGES["critic"])]
+    if node == "critic":
+        if state.get("retry_tasks"):
+            announced.discard("critic")   # the critic will run again after the retries
+            return [("researcher", "Taking a second look: " + STEP_MESSAGES["researcher"].format(**task))
+                    for task in state["retry_tasks"]]
+        return [("writer", STEP_MESSAGES["writer"])]
+    if node in NEXT_STEP:
+        return [(NEXT_STEP[node], STEP_MESSAGES[NEXT_STEP[node]])]
+    return []                             # after verify / verify_writer there's nothing to announce
 
 
 
@@ -97,12 +128,13 @@ def ask_stream(request: AskRequest):
             yield sse("step", {"node": "find_company", "message": STEP_MESSAGES["find_company"]})
 
             # stream_mode="updates" gives us {node_name: what_that_node_changed} after every step.
+            announced = set()
             for update in graph.stream(state, stream_mode="updates"):
                 for node, changes in update.items():
                     state.update(changes or {})     # keep track of the full state as we go
-                    next_node = NEXT_STEP.get(node)
-                    if next_node:                   # after verify there's no next step to announce
-                        yield sse("step", {"node": next_node, "message": STEP_MESSAGES[next_node]})
+                    for next_node, message in next_steps(node, state, announced):
+                        announced.add(next_node)
+                        yield sse("step", {"node": next_node, "message": message})
 
             # All steps done: send the final answer, same fields as /ask.
             yield sse("answer", {
