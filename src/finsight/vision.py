@@ -9,6 +9,7 @@ ask Gemini to read it, and add what it reads to the page's text in the database.
 import time
 from pathlib import Path
 
+import httpx
 import pypdfium2
 from google import genai
 from google.genai import errors, types
@@ -69,15 +70,20 @@ def page_to_png(pdf_path, page_number):
 def read_image(png_path):
     # Send the picture + our prompt to Gemini and get back its text.
     settings = Settings()
-    client = genai.Client(api_key=settings.google_api_key.get_secret_value())
+    # timeout: give up after 2 minutes (in milliseconds) instead of waiting forever on a stuck connection.
+    # Reading a picture is slower than answering text, so it gets more time than graph.py's 60 seconds.
+    client = genai.Client(
+        api_key=settings.google_api_key.get_secret_value(),
+        http_options=types.HttpOptions(timeout=120_000),
+    )
     picture = types.Part.from_bytes(data=png_path.read_bytes(), mime_type="image/png")
 
-    # Gemini is sometimes overloaded (error 503), so try up to 3 times, waiting a bit in between.
+    # Gemini is sometimes overloaded (503) or too slow (timeout), so try up to 3 times, waiting a bit in between.
     for attempt in range(3):
         try:
             response = client.models.generate_content(model=settings.llm_model, contents=[picture, VISION_PROMPT])
             return response.text.strip()
-        except errors.ServerError:
+        except (errors.ServerError, httpx.TimeoutException):
             if attempt == 2:
                 raise
             print("  Gemini is busy, trying again in 20 seconds...")

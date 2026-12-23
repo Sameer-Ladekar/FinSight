@@ -11,8 +11,12 @@ What we measure for each question:
 """
 
 import csv
+import statistics
 import time
 from pathlib import Path
+
+import httpx
+from google.genai import errors
 
 from finsight.graph import REFUSAL, build_graph
 
@@ -21,6 +25,33 @@ QUESTIONS_FILE = Path(__file__).resolve().parents[2] / "eval" / "questions.csv"
 # Gemini's free tier allows 15 requests per minute, so we wait a little
 # between questions to stay under that limit.
 PAUSE_SECONDS = 5
+
+# If Gemini is overloaded, the graph gives up after its own 3 quick retries.
+# The eval is patient: it waits a full minute and asks the same question again,
+# up to 5 times. If it still fails, that question becomes an "error" row and we move on.
+BUSY_WAIT_SECONDS = 60
+BUSY_TRIES = 5
+
+
+def is_gemini_busy(error):
+    # 503 = "overloaded / high demand", 500 = server hiccup, 429 = "too many requests".
+    # A timeout (Gemini didn't answer in time) counts as busy too.
+    if isinstance(error, httpx.TimeoutException):
+        return True
+    return isinstance(error, errors.APIError) and error.code in (429, 500, 503)
+
+
+def run_question(graph, question):
+    """Run one question through the graph. Returns the result, or None if Gemini stayed busy."""
+    for attempt in range(1, BUSY_TRIES + 1):
+        try:
+            return graph.invoke({"question": question, "tries": 0})
+        except Exception as error:
+            if not is_gemini_busy(error):
+                raise                               # a real bug: stop and show it
+            print(f"  Gemini busy (attempt {attempt}/{BUSY_TRIES}), waiting {BUSY_WAIT_SECONDS}s...")
+            time.sleep(BUSY_WAIT_SECONDS)
+    return None
 
 
 def score(row, result):
@@ -55,18 +86,29 @@ def main():
     rows = list(csv.DictReader(open(QUESTIONS_FILE, encoding="utf-8")))
     graph = build_graph()
     results = []
+    error_rows = []                                 # questions Gemini never answered
 
     for row in rows:
         time.sleep(PAUSE_SECONDS)
         start = time.perf_counter()
-        result = graph.invoke({"question": row["question"], "tries": 0})
+        result = run_question(graph, row["question"])
         seconds = time.perf_counter() - start
+
+        if result is None:
+            error_rows.append(row)
+            print(f"{row['type']:<12} {row['company']:<8} {'ERROR: Gemini busy, skipped':<52} {seconds:4.1f}s  {row['question']}")
+            continue
 
         checks = score(row, result)
         results.append((row, checks, seconds))
 
+        # tries = how many times the graph had to write the answer (2 = the verifier sent it back once)
+        tries = result.get("tries", "-")
+        unverified = result.get("unverified_numbers") or []
         marks = "  ".join(f"{name}={'Y' if ok else 'N'}" for name, ok in checks.items())
-        print(f"{row['type']:<12} {row['company']:<8} {marks:<52} {seconds:4.1f}s  {row['question']}")
+        print(f"{row['type']:<12} {row['company']:<8} {marks:<52} {seconds:4.1f}s  tries={tries}  {row['question']}")
+        if unverified:
+            print(f"{'':12} unverified numbers: {unverified}")
         if not all(checks.values()):
             print(f"{'':12} expected {row['expected']} (page {row['page'] or '-'}), got: {result['answer'][:120]}")
 
@@ -81,9 +123,14 @@ def main():
         group = [all(checks.values()) for row, checks, s in results if row["type"] == qtype]
         print(f"  {qtype:<12} {sum(group)}/{len(group)}")
 
+    # Error rows count as failures in the total, so the score is always out of every question.
     total = sum(all(checks.values()) for row, checks, s in results)
-    average = sum(s for row, checks, s in results) / len(results)
-    print(f"\nTOTAL: {total}/{len(results)} fully correct   average time: {average:.1f}s per question")
+    times = [s for row, checks, s in results]
+    print(f"\nTOTAL: {total}/{len(rows)} fully correct   ({len(error_rows)} error rows: Gemini busy)")
+    if times:
+        print(f"Time per question: average {sum(times) / len(times):.1f}s   median (p50) {statistics.median(times):.1f}s")
+    for row in error_rows:
+        print(f"  error: {row['question']}")
 
 
 if __name__ == "__main__":

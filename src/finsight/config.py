@@ -11,7 +11,9 @@ class Settings(BaseSettings):
     """
 
     # Tell pydantic-settings to also read the .env file.
-    model_config = SettingsConfigDict(env_file=".env")
+    # extra="ignore": .env also holds settings for other tools (like LANGSMITH_*),
+    # which aren't fields here - skip them instead of failing.
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     finsight_env: str = "local"     # which environment we're in (local, dev, prod)
     requests_per_minute: int = 20   # rate limit for questions

@@ -7,13 +7,20 @@ import sys
 import time
 from typing import TypedDict
 
+import httpx
+from dotenv import load_dotenv
 from google import genai
-from google.genai import errors
+from google.genai import errors, types
 from langgraph.graph import END, START, StateGraph
+from langsmith import traceable
 
 from finsight.config import Settings
 from finsight.db import connect
-from finsight.embed import semantic_search
+from finsight.embed import rerank, semantic_search
+
+# LangSmith (tracing) reads LANGSMITH_* straight from the environment, and our Settings class
+# doesn't put them there, so copy everything in .env into the environment first.
+load_dotenv()
 
 
 RULES = """You are FinSight, a research assistant for Indian listed companies.
@@ -27,6 +34,22 @@ RULES = """You are FinSight, a research assistant for Indian listed companies.
 
 REFUSAL = "I couldn't find that in the documents I have."
 MAX_TRIES = 2
+
+# Give up on a Gemini call after 60 seconds (the number is in milliseconds).
+# Without this, a stuck connection waits forever and our retries never get a chance.
+GEMINI_TIMEOUT_MS = 60_000
+
+# Errors that mean "Gemini is busy or slow right now, try again later" (not a bug in our code):
+#   ServerError      - Gemini said 503 "overloaded" or 500
+#   TimeoutException - Gemini didn't answer within GEMINI_TIMEOUT_MS
+GEMINI_BUSY_ERRORS = (errors.ServerError, httpx.TimeoutException)
+
+# Search settings (per company):
+CANDIDATES = 6           # how many pages each search (keyword, meaning) brings back
+PAGES_PER_COMPANY = 4    # how many pages we finally send to Gemini
+# Rerank only when the question names 1–2 companies; big comparisons stay fast.
+# Measured: +1.4 s per company, MRR 0.85 -> 0.87.
+RERANK_MAX_COMPANIES = 2
 
 # Words people might use for each company -> its ticker in our database.
 COMPANY_NAMES = {
@@ -66,12 +89,13 @@ def find_company(state):
     return {"companies": companies}
 
 
-def retrieve(state):
+@traceable(run_type="retriever", name="keyword_search")   # shows up in LangSmith with its inputs and results
+def keyword_search(conn, question, ticker, limit=3):
+    # Keyword search: the pages of ONE company that match the most words.
     # "What was TCS revenue?" -> "what | was | tcs | revenue"   (| means OR)
-    words = re.findall(r"\w+", state["question"].lower())
+    words = re.findall(r"\w+", question.lower())
     query = " | ".join(words)
 
-    # Keyword search: the pages of ONE company that match the most words.
     keyword_sql = """
         SELECT companies.ticker, pages.page_number
         FROM pages
@@ -80,8 +104,12 @@ def retrieve(state):
         WHERE to_tsvector('english', pages.text) @@ to_tsquery('english', %s)
           AND companies.ticker = %s
         ORDER BY ts_rank(to_tsvector('english', pages.text), to_tsquery('english', %s)) DESC
-        LIMIT 3
+        LIMIT %s
     """
+    return conn.execute(keyword_sql, (query, ticker, query, limit)).fetchall()
+
+
+def retrieve(state):
     # Once we know which pages we want, load their text (and quarter, for the citation label).
     page_sql = """
         SELECT companies.ticker, documents.quarter, pages.page_number, pages.text
@@ -92,18 +120,35 @@ def retrieve(state):
     """
 
     # Search each company separately, so every company in a comparison gets a fair chance.
-    # For each company we search two ways and merge the results ("hybrid search"):
+    # For each company, search two ways ("hybrid search") and merge the results:
     #   keyword search -> good at exact words ("EBITDA", "35,620")
     #   meaning search -> good at different words with the same meaning ("sales" = "revenue")
-    # Both give a list of (ticker, page_number), best first.
+    # If only 1-2 companies are asked about, we also rerank: collect more pages (6 per search),
+    # and let the reranker read the question + each page together and keep the best 4.
+    use_rerank = len(state["companies"]) <= RERANK_MAX_COMPANIES
+    per_search = CANDIDATES if use_rerank else 3
+
     pages = []
     with connect() as conn:
         for ticker in state["companies"]:
-            keyword_pages = conn.execute(keyword_sql, (query, ticker, query)).fetchall()
-            meaning_pages = [(t, page) for t, page, text, distance in semantic_search(state["question"], [ticker], 3)]
+            keyword_pages = keyword_search(conn, state["question"], ticker, per_search)
+            meaning_pages = [(t, page) for t, page, text, distance in semantic_search(state["question"], [ticker], per_search)]
 
-            for page_ticker, page_number in merge_results(keyword_pages, meaning_pages):
-                pages.append(conn.execute(page_sql, (page_ticker, page_number)).fetchone())
+            if not use_rerank:
+                # Fast way: just the first 4 pages of the merged list.
+                for t, page in merge_results(keyword_pages, meaning_pages, limit=PAGES_PER_COMPANY):
+                    pages.append(conn.execute(page_sql, (t, page)).fetchone())
+                continue
+
+            # Load each candidate page: (ticker, quarter, page_number, text)
+            candidates = merge_results(keyword_pages, meaning_pages, limit=2 * CANDIDATES)
+            rows = [conn.execute(page_sql, (t, page)).fetchone() for t, page in candidates]
+
+            # The reranker wants (ticker, page_number, text); afterwards we look up the full row again.
+            best = rerank(state["question"], [(t, page, text) for t, quarter, page, text in rows], keep=PAGES_PER_COMPANY)
+            full_row = {(row[0], row[2]): row for row in rows}
+            for t, page, text in best:
+                pages.append(full_row[(t, page)])
 
     return {"pages": pages}
 
@@ -140,21 +185,28 @@ def generate(state):
         prompt += f"[{ticker} {quarter}, page {page_number}]\n{text}\n\n"
     prompt += "Question: " + state["question"]
 
-    # Send it to Gemini.
+    answer = ask_gemini(prompt)
+    return {"answer": answer, "tries": state["tries"] + 1}
+
+
+@traceable(run_type="llm", name="gemini")   # LangSmith shows the full prompt, the answer and the time taken
+def ask_gemini(prompt):
     settings = Settings()
-    client = genai.Client(api_key=settings.google_api_key.get_secret_value())
-    # Gemini is sometimes overloaded (error 503), so try up to 3 times, waiting a bit in between.
+    client = genai.Client(
+        api_key=settings.google_api_key.get_secret_value(),
+        http_options=types.HttpOptions(timeout=GEMINI_TIMEOUT_MS),
+    )
+    # Gemini is sometimes overloaded (503) or too slow (timeout), so try up to 3 times, waiting a bit in between.
     for attempt in range(3):
         try:
             response = client.models.generate_content(model=settings.llm_model, contents=prompt)
             break
-        except errors.ServerError:
+        except GEMINI_BUSY_ERRORS:
             if attempt == 2:
                 raise
             print("  Gemini is busy, trying again in 20 seconds...")
             time.sleep(20)
-
-    return {"answer": response.text.strip(), "tries": state["tries"] + 1}
+    return response.text.strip()
 
 
 def find_citations(answer):

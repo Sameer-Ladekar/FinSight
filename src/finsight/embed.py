@@ -10,6 +10,8 @@ import os    # to read the FASTEMBED_CACHE setting
 import time
 
 from fastembed import TextEmbedding
+from fastembed.rerank.cross_encoder import TextCrossEncoder
+from langsmith import traceable
 
 from finsight.db import connect, create_tables
 
@@ -82,6 +84,7 @@ def embed_all_pages():
     return len(rows)
 
 
+@traceable(run_type="retriever", name="semantic_search")   # shows up in LangSmith with its inputs and results
 def semantic_search(question, tickers, limit=3):
     # Find the chunks whose MEANING is closest to the question, only for these companies.
     question_vector = to_vector(next(model.embed([QUERY_PREFIX + question])))
@@ -101,6 +104,41 @@ def semantic_search(question, tickers, limit=3):
     """
     with connect() as conn:
         return conn.execute(sql, (question_vector, tickers, MIN_CHUNK_LENGTH, limit)).fetchall()
+
+
+# ---------------------------------------------------------------------------
+# Reranker: a second, more careful look at the pages search found.
+#
+# Search (keyword + meaning) is fast but rough: it turns the question and each page into
+# numbers SEPARATELY and compares them. A "cross-encoder" reads the question and one page
+# TOGETHER and gives a score for "how well does this page answer this question?".
+# That is slower, so we only use it on a handful of pages search already found.
+# ---------------------------------------------------------------------------
+RERANK_MODEL_NAME = "Xenova/ms-marco-MiniLM-L-6-v2"   # small, ~80 MB, runs on this laptop
+# How many characters of each page the reranker reads. It can only take ~512 word pieces
+# (roughly 2,000 characters) anyway. We tried 1,000 (faster, ~0.7 s less per company),
+# but it picked the right page first less often (MRR 0.83 vs 0.87), so we keep 2,000.
+RERANK_CHARS = 2000
+reranker = TextCrossEncoder(RERANK_MODEL_NAME, cache_dir=os.environ.get("FASTEMBED_CACHE"))
+
+
+def rerank(question, pages, keep=3):
+    """
+    pages: a list of (ticker, page_number, text), e.g. from search.
+    Returns the `keep` pages the cross-encoder thinks answer the question best, best first.
+    """
+    # Only show the model the start of each page: shorter text = faster scoring.
+    texts = [text[:RERANK_CHARS] for ticker, page_number, text in pages]
+    scores = list(reranker.rerank(question, texts))   # one score per page: higher = better match
+
+    # Pair each score with its page: [(score, (ticker, page_number, text)), ...]
+    scored = list(zip(scores, pages))
+
+    # Sort so the highest score comes first (each item is (score, page), so sort by item[0]).
+    scored.sort(key=lambda item: item[0], reverse=True)
+
+    # Keep only the best `keep` pages, and drop the scores.
+    return [page for score, page in scored[:keep]]
 
 
 if __name__ == "__main__":
