@@ -59,8 +59,48 @@ Question: {question}"""
 CHANGE_WORDS = ["growth", "change", "increase", "decrease", "qoq", "yoy"]
 
 
+# Common ways to name a metric -> the one name we use. Checked BEFORE asking Gemini, because
+# plain code is instant and free; Gemini is only asked when none of these words is in the question.
+# Longer phrases come first, so "operating margin" wins over a plain "margin".
+METRIC_WORDS = {
+    "net profit margin": "net profit margin",
+    "operating margin": "operating margin",
+    "ebit margin": "operating margin",
+    "ebitda margin": "EBITDA margin",
+    "net profit": "net profit",
+    "net income": "net profit",
+    "profit after tax": "net profit",
+    "pat": "net profit",
+    "ebitda": "EBITDA",
+    "employee costs": "employee costs",
+    "employee cost": "employee costs",
+    "employee benefit": "employee costs",
+    "headcount": "headcount",
+    "employees": "headcount",
+    "attrition": "attrition",
+    "deal wins": "deal wins",
+    "tcv": "deal wins",
+    "eps": "EPS",
+    "earnings per share": "EPS",
+    "dividend": "dividend per share",
+    "free cash flow": "free cash flow",
+    "income tax": "income tax expense",
+    "tax expense": "income tax expense",
+    "revenue": "revenue",
+    "revenues": "revenue",
+    "sales": "revenue",
+    "turnover": "revenue",
+}
+
+
 def find_metric(question, ask=ask_gemini):
-    # Ask Gemini for the metric's name. If anything goes wrong, just use the whole question.
+    # 1. Try plain code first: look for a known metric word in the question.
+    text = question.lower()
+    for words in sorted(METRIC_WORDS, key=len, reverse=True):     # longest phrase first
+        if re.search(r"\b" + re.escape(words) + r"\b", text):
+            return METRIC_WORDS[words]
+
+    # 2. No known word: ask Gemini for the metric's name. If anything goes wrong, use the whole question.
     # (`ask` can be swapped for a fake function in tests, so the tests don't call Gemini.)
     try:
         metric = json.loads(ask(METRIC_PROMPT.format(question=question), json_output=True))["metric"]
