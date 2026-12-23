@@ -9,10 +9,28 @@ from pypdf import PdfReader  # library that opens PDFs and pulls out their text
 
 from finsight.db import connect  # opens a connection to our Neon database
 
-# The TCS Q2 FY27 press release. It lives in data/raw/, which git ignores,
-# so the PDF itself is never committed (see the data policy in README.md).
+# The PDFs live in data/raw/, which git ignores, so they are never committed
+# (see the data policy in README.md).
 # parents[2] = go up from src/finsight/ingest.py to the project root.
-TCS_PDF = Path(__file__).resolve().parents[2] / "data" / "raw" / "tcs_q2fy27_press_inr.pdf"
+RAW_DIR = Path(__file__).resolve().parents[2] / "data" / "raw"
+
+# Every press release we load: (file name, ticker, quarter, where it officially came from).
+# To add a new quarter, add its files here and run this script again.
+# Files already in the database are skipped, so running it twice is safe.
+FILES = [
+    # Q2 FY27 (quarter ended 30 September 2026)
+    ("tcs_q2fy27_press_inr.pdf", "TCS", "Q2 FY27", "https://www.tcs.com"),
+    ("infy_q2fy27_press_inr.pdf", "INFY", "Q2 FY27", "https://www.infosys.com/investors/reports-filings/quarterly-results/2026-2027/q2/documents/ifrs-inr-press-release.pdf"),
+    ("wipro_q2fy27_press.pdf", "WIPRO", "Q2 FY27", "https://www.wipro.com/content/dam/nexus/en/investor/quarterly-results/2026-2027/q2fy27/press-release-q2fy27.pdf"),
+    ("hcltech_q2fy27_investor_release.pdf", "HCLTECH", "Q2 FY27", "https://www.hcltech.com/sites/default/files/document/open/quarter-results/2026-10/hcltech-Q2-fy27-Investor-release.pdf"),
+    ("techm_q2fy27_press.pdf", "TECHM", "Q2 FY27", "https://insights.techmahindra.com/investors/tml-q2-fy-27-press-release.pdf"),
+    # Q1 FY27 (quarter ended 30 June 2026)
+    ("tcs_q1fy27_press_inr.pdf", "TCS", "Q1 FY27", "https://www.tcs.com/investor-relations"),
+    ("infy_q1fy27_press_inr.pdf", "INFY", "Q1 FY27", "https://www.infosys.com/investors/reports-filings/quarterly-results/2026-2027/q1.html"),
+    ("wipro_q1fy27_press.pdf", "WIPRO", "Q1 FY27", "https://www.wipro.com/investors/quarterly-results/"),
+    ("techm_q1fy27_press.pdf", "TECHM", "Q1 FY27", "https://insights.techmahindra.com/investors/tml-q1-fy-27-press-release.pdf"),
+    ("hcltech_q1fy27_investor_release.pdf", "HCLTECH", "Q1 FY27", "https://www.hcltech.com/investors/results-reports"),
+]
 
 
 def extract_pages(pdf_path: Path) -> list[tuple[int, str]]:
@@ -78,20 +96,18 @@ def save_document(pdf_path: Path, ticker: str, quarter: str, doc_type: str, sour
 # This block only runs when you start the file directly (python -m finsight.ingest),
 # not when another file imports it. Handy for trying things out.
 if __name__ == "__main__":
-    document_id = save_document(
-        TCS_PDF,
-        ticker="TCS",
-        quarter="Q2 FY27",
-        doc_type="press_release",
-        # Only the TCS homepage is recorded in the old manifest; we'll store the
-        # exact PDF link once we have it.
-        source_url="https://www.tcs.com",
-    )
-    print(f"Document id: {document_id}")
+    for file_name, ticker, quarter, source_url in FILES:
+        pdf_path = RAW_DIR / file_name
+        if not pdf_path.exists():
+            print(f"{ticker} {quarter}: {file_name} not found in data/raw, skipping")
+            continue
 
-    # Double-check by asking the database how many pages it now has for this document.
-    with connect() as conn:
-        page_count = conn.execute(
-            "SELECT count(*) FROM pages WHERE document_id = %s", (document_id,)
-        ).fetchone()[0]
-    print(f"Pages stored in the database: {page_count}")
+        print(f"{ticker} {quarter}: ", end="")
+        document_id = save_document(pdf_path, ticker, quarter, "press_release", source_url)
+
+        # Double-check by asking the database how many pages it now has for this document.
+        with connect() as conn:
+            page_count = conn.execute(
+                "SELECT count(*) FROM pages WHERE document_id = %s", (document_id,)
+            ).fetchone()[0]
+        print(f"document {document_id}, {page_count} pages in the database")

@@ -15,7 +15,7 @@ import statistics
 import time
 from pathlib import Path
 
-import httpx
+import httpx2   # the library Gemini uses for internet calls
 from google.genai import errors
 
 from finsight.graph import REFUSAL, build_graph
@@ -35,8 +35,8 @@ BUSY_TRIES = 5
 
 def is_gemini_busy(error):
     # 503 = "overloaded / high demand", 500 = server hiccup, 429 = "too many requests".
-    # A timeout (Gemini didn't answer in time) counts as busy too.
-    if isinstance(error, httpx.TimeoutException):
+    # A network problem (Gemini didn't answer in time, or the connection dropped) counts as busy too.
+    if isinstance(error, httpx2.TransportError):
         return True
     return isinstance(error, errors.APIError) and error.code in (429, 500, 503)
 

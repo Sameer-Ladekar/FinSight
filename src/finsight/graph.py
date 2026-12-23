@@ -7,7 +7,7 @@ import sys
 import time
 from typing import TypedDict
 
-import httpx
+import httpx2
 from dotenv import load_dotenv
 from google import genai
 from google.genai import errors, types
@@ -40,16 +40,31 @@ MAX_TRIES = 2
 GEMINI_TIMEOUT_MS = 60_000
 
 # Errors that mean "Gemini is busy or slow right now, try again later" (not a bug in our code):
-#   ServerError      - Gemini said 503 "overloaded" or 500
-#   TimeoutException - Gemini didn't answer within GEMINI_TIMEOUT_MS
-GEMINI_BUSY_ERRORS = (errors.ServerError, httpx.TimeoutException)
+#   ServerError    - Gemini said 503 "overloaded" or 500
+#   TransportError - a network problem: no answer within GEMINI_TIMEOUT_MS, or the connection dropped
+# (The Gemini library uses "httpx2" for its internet calls, so its network errors come from there.)
+GEMINI_BUSY_ERRORS = (errors.ServerError, httpx2.TransportError)
 
-# Search settings (per company):
+# Search settings. We search each (company, quarter) pair separately; we call one pair a "slot",
+# e.g. ("TCS", "Q1 FY27"). "Did TCS grow from Q1 to Q2?" has 2 slots.
 CANDIDATES = 6           # how many pages each search (keyword, meaning) brings back
-PAGES_PER_COMPANY = 4    # how many pages we finally send to Gemini
-# Rerank only when the question names 1–2 companies; big comparisons stay fast.
-# Measured: +1.4 s per company, MRR 0.85 -> 0.87.
-RERANK_MAX_COMPANIES = 2
+PAGES_PER_SLOT = 4       # how many pages per slot we finally send to Gemini
+# Rerank only when the question needs 1–2 slots; big comparisons stay fast.
+# Measured: +1.4 s per slot, MRR 0.85 -> 0.87.
+RERANK_MAX_SLOTS = 2
+
+# The quarters we have documents for, oldest first.
+ALL_QUARTERS = ["Q1 FY27", "Q2 FY27"]
+# "What is TCS revenue?" means the latest results.
+LATEST_QUARTER = "Q2 FY27"
+
+# Words that point to one quarter. (FY27's Q1 ended 30 June 2026, Q2 ended 30 September 2026.)
+QUARTER_WORDS = {
+    "Q1 FY27": ["q1", "first quarter", "june quarter", "quarter ended june", "june 30", "30 june"],
+    "Q2 FY27": ["q2", "second quarter", "september quarter", "quarter ended september", "september 30", "30 september"],
+}
+# Words that mean "compare quarters", so we need both.
+GROWTH_WORDS = ["grow", "growth", "qoq", "quarter-on-quarter", "last quarter", "previous quarter"]
 
 # Words people might use for each company -> its ticker in our database.
 COMPANY_NAMES = {
@@ -70,6 +85,7 @@ ALL_COMPANIES = ["TCS", "INFY", "WIPRO", "HCLTECH", "TECHM"]
 class State(TypedDict):
     question: str
     companies: list
+    quarters: list
     pages: list
     answer: str
     tries: int
@@ -86,69 +102,85 @@ def find_company(state):
             companies.append(ticker)
     if not companies:
         companies = ALL_COMPANIES
-    return {"companies": companies}
+    return {"companies": companies, "quarters": find_quarter(state["question"])}
+
+
+def find_quarter(question):
+    # Which quarter(s) is the question about?
+    #   "TCS revenue in Q1 FY27"            -> ["Q1 FY27"]
+    #   "Did TCS revenue grow from Q1 to Q2?" -> ["Q1 FY27", "Q2 FY27"]   (a comparison needs both)
+    #   "What is TCS revenue?"              -> ["Q2 FY27"], the latest, because no quarter is named
+    question = question.lower()
+    if any(word in question for word in GROWTH_WORDS):
+        return ALL_QUARTERS
+
+    quarters = []
+    for quarter, words in QUARTER_WORDS.items():
+        # \b = word edge, so "q1" matches "Q1 FY27" but not "aq12"
+        if any(re.search(r"\b" + re.escape(word) + r"\b", question) for word in words):
+            quarters.append(quarter)
+    return quarters or [LATEST_QUARTER]
 
 
 @traceable(run_type="retriever", name="keyword_search")   # shows up in LangSmith with its inputs and results
-def keyword_search(conn, question, ticker, limit=3):
-    # Keyword search: the pages of ONE company that match the most words.
+def keyword_search(conn, question, ticker, quarter, limit=3):
+    # Keyword search: the pages of ONE company in ONE quarter that match the most words.
     # "What was TCS revenue?" -> "what | was | tcs | revenue"   (| means OR)
+    # Returns a list of (ticker, quarter, page_number), best first.
     words = re.findall(r"\w+", question.lower())
     query = " | ".join(words)
 
     keyword_sql = """
-        SELECT companies.ticker, pages.page_number
+        SELECT companies.ticker, documents.quarter, pages.page_number
         FROM pages
         JOIN documents ON documents.id = pages.document_id
         JOIN companies ON companies.id = documents.company_id
         WHERE to_tsvector('english', pages.text) @@ to_tsquery('english', %s)
           AND companies.ticker = %s
+          AND documents.quarter = %s
         ORDER BY ts_rank(to_tsvector('english', pages.text), to_tsquery('english', %s)) DESC
         LIMIT %s
     """
-    return conn.execute(keyword_sql, (query, ticker, query, limit)).fetchall()
+    return conn.execute(keyword_sql, (query, ticker, quarter, query, limit)).fetchall()
 
 
 def retrieve(state):
-    # Once we know which pages we want, load their text (and quarter, for the citation label).
+    # Once we know which pages we want, load their text (the quarter is needed for the citation label).
     page_sql = """
         SELECT companies.ticker, documents.quarter, pages.page_number, pages.text
         FROM pages
         JOIN documents ON documents.id = pages.document_id
         JOIN companies ON companies.id = documents.company_id
-        WHERE companies.ticker = %s AND pages.page_number = %s
+        WHERE companies.ticker = %s AND documents.quarter = %s AND pages.page_number = %s
     """
 
-    # Search each company separately, so every company in a comparison gets a fair chance.
-    # For each company, search two ways ("hybrid search") and merge the results:
+    # Search each slot (company + quarter) separately, so every company and quarter in a
+    # comparison gets a fair chance. For each slot, search two ways ("hybrid search") and merge:
     #   keyword search -> good at exact words ("EBITDA", "35,620")
     #   meaning search -> good at different words with the same meaning ("sales" = "revenue")
-    # If only 1-2 companies are asked about, we also rerank: collect more pages (6 per search),
+    # If there are only 1-2 slots, we also rerank: collect more pages (6 per search),
     # and let the reranker read the question + each page together and keep the best 4.
-    use_rerank = len(state["companies"]) <= RERANK_MAX_COMPANIES
+    slots = [(ticker, quarter) for ticker in state["companies"] for quarter in state["quarters"]]
+    use_rerank = len(slots) <= RERANK_MAX_SLOTS
     per_search = CANDIDATES if use_rerank else 3
 
     pages = []
     with connect() as conn:
-        for ticker in state["companies"]:
-            keyword_pages = keyword_search(conn, state["question"], ticker, per_search)
-            meaning_pages = [(t, page) for t, page, text, distance in semantic_search(state["question"], [ticker], per_search)]
+        for ticker, quarter in slots:
+            keyword_pages = keyword_search(conn, state["question"], ticker, quarter, per_search)
+            meaning_pages = [(t, q, page) for t, q, page, text, distance
+                             in semantic_search(state["question"], [ticker], per_search, quarter)]
 
             if not use_rerank:
                 # Fast way: just the first 4 pages of the merged list.
-                for t, page in merge_results(keyword_pages, meaning_pages, limit=PAGES_PER_COMPANY):
-                    pages.append(conn.execute(page_sql, (t, page)).fetchone())
+                for t, q, page in merge_results(keyword_pages, meaning_pages, limit=PAGES_PER_SLOT):
+                    pages.append(conn.execute(page_sql, (t, q, page)).fetchone())
                 continue
 
-            # Load each candidate page: (ticker, quarter, page_number, text)
+            # Load each candidate page: (ticker, quarter, page_number, text), then keep the best 4.
             candidates = merge_results(keyword_pages, meaning_pages, limit=2 * CANDIDATES)
-            rows = [conn.execute(page_sql, (t, page)).fetchone() for t, page in candidates]
-
-            # The reranker wants (ticker, page_number, text); afterwards we look up the full row again.
-            best = rerank(state["question"], [(t, page, text) for t, quarter, page, text in rows], keep=PAGES_PER_COMPANY)
-            full_row = {(row[0], row[2]): row for row in rows}
-            for t, page, text in best:
-                pages.append(full_row[(t, page)])
+            rows = [conn.execute(page_sql, (t, q, page)).fetchone() for t, q, page in candidates]
+            pages.extend(rerank(state["question"], rows, keep=PAGES_PER_SLOT))
 
     return {"pages": pages}
 
@@ -210,18 +242,19 @@ def ask_gemini(prompt):
 
 
 def find_citations(answer):
-    # Pull the sources out of the answer.
-    # "[TCS Q2 FY27, page 1]"                      -> [("TCS", 1)]
-    # "[TCS Q2 FY27, page 1; TCS Q2 FY27, page 9]" -> [("TCS", 1), ("TCS", 9)]
-    # "[HCLTECH Q2 FY27, pages 6 and 7]"           -> [("HCLTECH", 6), ("HCLTECH", 7)]
+    # Pull the sources out of the answer: (ticker, quarter, page).
+    # "[TCS Q2 FY27, page 1]"                      -> [("TCS", "Q2 FY27", 1)]
+    # "[TCS Q1 FY27, page 1; TCS Q2 FY27, page 9]" -> [("TCS", "Q1 FY27", 1), ("TCS", "Q2 FY27", 9)]
+    # "[HCLTECH Q2 FY27, pages 6 and 7]"           -> [("HCLTECH", "Q2 FY27", 6), ("HCLTECH", "Q2 FY27", 7)]
     citations = []
     for bracket in re.findall(r"\[([^\]]*)\]", answer):          # the text inside each [ ... ]
         for part in bracket.split(";"):                          # several sources in one bracket
-            match = re.search(r"([A-Z]+)\s+Q\d\s+FY\d+,\s*pages?\s+(.+)", part.strip())
+            match = re.search(r"([A-Z]+)\s+(Q\d)\s+(FY\d+),\s*pages?\s+(.+)", part.strip())
             if match:
                 ticker = match.group(1)
-                for page in re.findall(r"\d+", match.group(2)):  # "6 and 7" -> 6, 7
-                    citations.append((ticker, int(page)))
+                quarter = match.group(2) + " " + match.group(3)  # "Q1" + " " + "FY27"
+                for page in re.findall(r"\d+", match.group(4)):  # "6 and 7" -> 6, 7
+                    citations.append((ticker, quarter, int(page)))
     return citations
 
 
@@ -260,7 +293,7 @@ def verify(state):
 
     # The text of every page the answer cites.
     cited = find_citations(answer)
-    cited_texts = [text for ticker, quarter, page_number, text in state["pages"] if (ticker, page_number) in cited]
+    cited_texts = [text for ticker, quarter, page_number, text in state["pages"] if (ticker, quarter, page_number) in cited]
 
     unverified = []
     for number in find_numbers(answer):
@@ -322,7 +355,7 @@ if __name__ == "__main__":
 
     print("Question:", question)
     print("Companies:", result["companies"])
-    print("Pages:", [f"{ticker} p{page_number}" for ticker, quarter, page_number, text in result["pages"]])
+    print("Pages:", [f"{ticker} {quarter} p{page_number}" for ticker, quarter, page_number, text in result["pages"]])
     print("Tries:", result["tries"])
     print("Unverified numbers:", result["unverified_numbers"])
     print("Answer:", result["answer"])

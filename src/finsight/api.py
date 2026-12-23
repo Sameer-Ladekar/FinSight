@@ -69,7 +69,7 @@ def ask(request: AskRequest):
         "question": question,
         "companies": result["companies"],
         "answer": result["answer"],
-        "pages": [f"{ticker} p{page_number}" for ticker, quarter, page_number, text in result["pages"]],
+        "pages": [f"{ticker} {quarter} p{page_number}" for ticker, quarter, page_number, text in result["pages"]],
         "tries": result["tries"],
         "seconds": round(seconds, 2),
     }
@@ -109,7 +109,7 @@ def ask_stream(request: AskRequest):
                 "question": question,
                 "companies": state["companies"],
                 "answer": state["answer"],
-                "pages": [f"{ticker} p{page_number}" for ticker, quarter, page_number, text in state["pages"]],
+                "pages": [f"{ticker} {quarter} p{page_number}" for ticker, quarter, page_number, text in state["pages"]],
                 "tries": state["tries"],
                 "seconds": round(time.perf_counter() - start, 2),
             })

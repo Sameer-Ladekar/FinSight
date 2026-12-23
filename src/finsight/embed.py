@@ -85,17 +85,20 @@ def embed_all_pages():
 
 
 @traceable(run_type="retriever", name="semantic_search")   # shows up in LangSmith with its inputs and results
-def semantic_search(question, tickers, limit=3):
-    # Find the chunks whose MEANING is closest to the question, only for these companies.
+def semantic_search(question, tickers, limit=3, quarter=None):
+    # Find the chunks whose MEANING is closest to the question, only for these companies
+    # (and only this quarter, if one is given, e.g. "Q1 FY27").
+    # Returns a list of (ticker, quarter, page_number, chunk_text, distance), closest first.
     question_vector = to_vector(next(model.embed([QUERY_PREFIX + question])))
     sql = """
-        SELECT companies.ticker, pages.page_number, chunks.text,
+        SELECT companies.ticker, documents.quarter, pages.page_number, chunks.text,
                chunks.embedding <=> %s::vector AS distance      -- <=> = cosine distance (smaller = closer)
         FROM chunks
         JOIN pages ON pages.id = chunks.page_id
         JOIN documents ON documents.id = pages.document_id
         JOIN companies ON companies.id = documents.company_id
         WHERE companies.ticker = ANY(%s)
+          AND (%s::text IS NULL OR documents.quarter = %s)     -- no quarter given = all quarters
           -- skip tiny chunks (like an almost-empty cover page): count only the text
           -- AFTER the "[TICKER QUARTER, page N]" label line
           AND length(chunks.text) - position(E'\n' in chunks.text) >= %s
@@ -103,7 +106,7 @@ def semantic_search(question, tickers, limit=3):
         LIMIT %s
     """
     with connect() as conn:
-        return conn.execute(sql, (question_vector, tickers, MIN_CHUNK_LENGTH, limit)).fetchall()
+        return conn.execute(sql, (question_vector, tickers, quarter, quarter, MIN_CHUNK_LENGTH, limit)).fetchall()
 
 
 # ---------------------------------------------------------------------------
@@ -124,14 +127,15 @@ reranker = TextCrossEncoder(RERANK_MODEL_NAME, cache_dir=os.environ.get("FASTEMB
 
 def rerank(question, pages, keep=3):
     """
-    pages: a list of (ticker, page_number, text), e.g. from search.
+    pages: a list of pages whose LAST item is the page text,
+           e.g. (ticker, quarter, page_number, text) from search.
     Returns the `keep` pages the cross-encoder thinks answer the question best, best first.
     """
-    # Only show the model the start of each page: shorter text = faster scoring.
-    texts = [text[:RERANK_CHARS] for ticker, page_number, text in pages]
+    # page[-1] = the last item = the text. Only show the model the start of each page.
+    texts = [page[-1][:RERANK_CHARS] for page in pages]
     scores = list(reranker.rerank(question, texts))   # one score per page: higher = better match
 
-    # Pair each score with its page: [(score, (ticker, page_number, text)), ...]
+    # Pair each score with its page: [(score, (ticker, quarter, page_number, text)), ...]
     scored = list(zip(scores, pages))
 
     # Sort so the highest score comes first (each item is (score, page), so sort by item[0]).

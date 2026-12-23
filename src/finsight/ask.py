@@ -26,5 +26,5 @@ if __name__ == "__main__":
 
     print("Question:", question)
     print("Companies:", state["companies"])
-    print("Pages:", [f"{ticker} p{page_number}" for ticker, quarter, page_number, text in state["pages"]])
+    print("Pages:", [f"{ticker} {quarter} p{page_number}" for ticker, quarter, page_number, text in state["pages"]])
     print("Answer:", state["answer"])

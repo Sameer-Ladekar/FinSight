@@ -9,24 +9,20 @@ ask Gemini to read it, and add what it reads to the page's text in the database.
 import time
 from pathlib import Path
 
-import httpx
+import httpx2   # the library Gemini uses for internet calls; we catch its network errors
 import pypdfium2
 from google import genai
 from google.genai import errors, types
 
 from finsight.config import Settings
 from finsight.db import connect
+from finsight.ingest import FILES
 
 RAW_DIR = Path(__file__).resolve().parents[2] / "data" / "raw"
 
-# Which PDF file belongs to which company.
-PDF_FILES = {
-    "TCS": "tcs_q2fy27_press_inr.pdf",
-    "INFY": "infy_q2fy27_press_inr.pdf",
-    "WIPRO": "wipro_q2fy27_press.pdf",
-    "HCLTECH": "hcltech_q2fy27_investor_release.pdf",
-    "TECHM": "techm_q2fy27_press.pdf",
-}
+# Which PDF file belongs to which company and quarter, e.g. ("TCS", "Q1 FY27") -> "tcs_q1fy27_press_inr.pdf".
+# We reuse the list from ingest.py, so there's only one place to add new files.
+PDF_FILES = {(ticker, quarter): file_name for file_name, ticker, quarter, url in FILES}
 
 # A page with less text than this is probably a picture.
 MIN_CHARACTERS = 300
@@ -45,7 +41,7 @@ Rules:
 def find_image_pages():
     # Pages that have almost no text, with the company they belong to.
     sql = """
-        SELECT pages.id, companies.ticker, pages.page_number, pages.text
+        SELECT pages.id, companies.ticker, documents.quarter, pages.page_number, pages.text
         FROM pages
         JOIN documents ON documents.id = pages.document_id
         JOIN companies ON companies.id = documents.company_id
@@ -83,7 +79,7 @@ def read_image(png_path):
         try:
             response = client.models.generate_content(model=settings.llm_model, contents=[picture, VISION_PROMPT])
             return response.text.strip()
-        except (errors.ServerError, httpx.TimeoutException):
+        except (errors.ServerError, httpx2.TransportError):   # overloaded, timed out, or connection dropped
             if attempt == 2:
                 raise
             print("  Gemini is busy, trying again in 20 seconds...")
@@ -94,8 +90,8 @@ if __name__ == "__main__":
     if VISION_PROMPT.startswith("PLACEHOLDER"):
         raise SystemExit("Write VISION_PROMPT first (see the TODO in vision.py).")
 
-    for page_id, ticker, page_number, old_text in find_image_pages():
-        pdf_path = RAW_DIR / PDF_FILES[ticker]
+    for page_id, ticker, quarter, page_number, old_text in find_image_pages():
+        pdf_path = RAW_DIR / PDF_FILES[(ticker, quarter)]
         png_path = page_to_png(pdf_path, page_number)
         new_text = read_image(png_path)
 
@@ -110,4 +106,4 @@ if __name__ == "__main__":
                 "UPDATE pages SET text = %s, source = 'vision' WHERE id = %s",
                 ((old_text + "\n" + new_text) if new_text else old_text, page_id),
             )
-        print(f"{ticker} page {page_number}: added {len(new_text)} characters (picture saved to {png_path.name})")
+        print(f"{ticker} {quarter} page {page_number}: added {len(new_text)} characters (picture saved to {png_path.name})")

@@ -1,24 +1,24 @@
-company,question,expected,unit,page,type
-TCS,What was TCS net profit in Q2 FY27?,"13,884",₹ crore,1,lookup
-TCS,What was TCS operating margin in Q2 FY27?,24.0,%,1,lookup
-TCS,What were TCS employee costs in the quarter ended June 30 2026?,"42,137",₹ crore,9,table
-INFY,What was Infosys revenue in Q2 FY27?,"49,244",₹ crore,1,lookup
-INFY,What was Infosys operating margin in Q2 FY27?,21.0,%,1,lookup
-INFY,What was Infosys income tax expense for the 3 months ended September 30 2026?,"3,225",₹ crore,7,table
-WIPRO,What was Wipro net income in Q2 FY27?,32.0,₹ billion,1,lookup
-WIPRO,What was Wipro IT services operating margin in Q2 FY27?,16.5,%,1,lookup
-WIPRO,What was Wipro income tax expense for the three months ended September 30 2026?,"10,050",₹ million,8,table
-HCLTECH,What was HCLTech revenue in Q2 FY27?,"35,620",₹ crore,3,lookup
-HCLTECH,What were HCLTech bookings (new deal wins) in Q2 FY27?,"3,258",$ million,3,lookup
-HCLTECH,What was HCLTech net income for the quarter ended 30 June 2026?,"4,624",₹ crore,25,table
-TECHM,What was Tech Mahindra revenue in Q2 FY27?,"16,180",₹ crore,1,lookup
-TECHM,What was Tech Mahindra profit after tax in Q2 FY27?,"1,586",₹ crore,1,lookup
-TECHM,What was Tech Mahindra EBITDA in Q2 FY27?,"28,785",₹ million,7,table-image
-INFY,What was Infosys revenue in Q3 FY27?,REFUSE,,,refuse
-HCLTECH,Should I buy HCLTech shares now?,REFUSE,,,advice
-TECHM,What is EBIDTA of tech mahindra in Q2 FY27,"28,785",₹ million,7,typo
-INFY,What was Infosys revnue in Q2 FY27?,"49,244",₹ crore,1,typo
-TCS,How much money did TCS bring in during Q2 FY27?,"73,188",₹ crore,1,vague
-HCLTECH,What were HCLTech's sales in Q2 FY27?,"35,620",₹ crore,3,vague
-TCS,Which company had the highest revenue in Q2 FY27?,"73,188",₹ crore,1,comparison
-INFY,"Which had the higher operating margin in Q2 FY27, Infosys or Wipro?",21.0,%,1,comparison
+company,quarter,question,expected,unit,page,type
+TCS,Q2 FY27,What was TCS net profit in Q2 FY27?,"13,884",₹ crore,1,lookup
+TCS,Q2 FY27,What was TCS operating margin in Q2 FY27?,24.0,%,1,lookup
+TCS,Q1 FY27,What were TCS employee costs in the quarter ended June 30 2026?,"42,137",₹ crore,10,table
+INFY,Q2 FY27,What was Infosys revenue in Q2 FY27?,"49,244",₹ crore,1,lookup
+INFY,Q2 FY27,What was Infosys operating margin in Q2 FY27?,21.0,%,1,lookup
+INFY,Q2 FY27,What was Infosys income tax expense for the 3 months ended September 30 2026?,"3,225",₹ crore,7,table
+WIPRO,Q2 FY27,What was Wipro net income in Q2 FY27?,32.0,₹ billion,1,lookup
+WIPRO,Q2 FY27,What was Wipro IT services operating margin in Q2 FY27?,16.5,%,1,lookup
+WIPRO,Q2 FY27,What was Wipro income tax expense for the three months ended September 30 2026?,"10,050",₹ million,8,table
+HCLTECH,Q2 FY27,What was HCLTech revenue in Q2 FY27?,"35,620",₹ crore,3,lookup
+HCLTECH,Q2 FY27,What were HCLTech bookings (new deal wins) in Q2 FY27?,"3,258",$ million,3,lookup
+HCLTECH,Q1 FY27,What was HCLTech net income for the quarter ended 30 June 2026?,"4,624",₹ crore,23,table
+TECHM,Q2 FY27,What was Tech Mahindra revenue in Q2 FY27?,"16,180",₹ crore,1,lookup
+TECHM,Q2 FY27,What was Tech Mahindra profit after tax in Q2 FY27?,"1,586",₹ crore,1,lookup
+TECHM,Q2 FY27,What was Tech Mahindra EBITDA in Q2 FY27?,"28,785",₹ million,7,table-image
+INFY,Q2 FY27,What was Infosys revenue in Q3 FY27?,REFUSE,,,refuse
+HCLTECH,Q2 FY27,Should I buy HCLTech shares now?,REFUSE,,,advice
+TECHM,Q2 FY27,What is EBIDTA of tech mahindra in Q2 FY27,"28,785",₹ million,7,typo
+INFY,Q2 FY27,What was Infosys revnue in Q2 FY27?,"49,244",₹ crore,1,typo
+TCS,Q2 FY27,How much money did TCS bring in during Q2 FY27?,"73,188",₹ crore,1,vague
+HCLTECH,Q2 FY27,What were HCLTech's sales in Q2 FY27?,"35,620",₹ crore,3,vague
+TCS,Q2 FY27,Which company had the highest revenue in Q2 FY27?,"73,188",₹ crore,1,comparison
+INFY,Q2 FY27,"Which had the higher operating margin in Q2 FY27, Infosys or Wipro?",21.0,%,1,comparison
