@@ -1,9 +1,11 @@
 "use client"; // this page reacts to typing and clicks, so it runs in the browser
 
+import { signIn, signOut } from "next-auth/react";
 import { useEffect, useRef, useState } from "react";
 
 import Sidebar from "@/components/Sidebar";
 import TurnView from "@/components/Turn";
+import { authHeaders, deleteServerChat, getLogin, loadServerChats, type User } from "@/lib/api";
 import { loadChats, saveChats } from "@/lib/chats";
 import { API, newId, type Chat, type Result, type Turn } from "@/lib/types";
 
@@ -19,20 +21,37 @@ export default function Home() {
   const [question, setQuestion] = useState("");
   const [busy, setBusy] = useState(false);              // a question is running right now
   const [loaded, setLoaded] = useState(false);          // have we read the saved chats yet?
+  const [user, setUser] = useState<User | null>(null);  // who is logged in (null = nobody)
   const [sidebarOpen, setSidebarOpen] = useState(false); // phones only: is the sidebar showing?
   const bottomRef = useRef<HTMLDivElement>(null);
 
-  // 1. When the page opens, read the saved chats from the browser.
-  //    (localStorage only exists in the browser, so this must wait until the page is running there.)
+  // 1. When the page opens: are we logged in?
+  //    - yes: load the chats from the database (through the API)
+  //    - no:  load the chats saved in this browser (localStorage only exists in the browser, so this must
+  //           wait until the page is running there)
   useEffect(() => {
-    setChats(loadChats()); // eslint-disable-line react-hooks/set-state-in-effect -- reading saved data once is fine
-    setLoaded(true);
+    async function start() {
+      const login = await getLogin();
+      if (login.user) {
+        setUser(login.user);
+        try {
+          setChats(await loadServerChats());
+        } catch {
+          setChats([]); // the API is down: start empty rather than showing someone else's browser chats
+        }
+      } else {
+        setChats(loadChats());
+      }
+      setLoaded(true);
+    }
+    start();
   }, []);
 
-  // 2. Whenever the chats change, save them again.
+  // 2. Logged out: whenever the chats change, save them in the browser again.
+  //    (Logged in, the API saves each question itself, so there's nothing to do here.)
   useEffect(() => {
-    if (loaded) saveChats(chats);
-  }, [chats, loaded]);
+    if (loaded && !user) saveChats(chats);
+  }, [chats, loaded, user]);
 
   const activeChat = chats.find((chat) => chat.id === activeId) ?? null;
 
@@ -101,8 +120,9 @@ export default function Home() {
       // so we use fetch() and read the response bit by bit as it arrives.
       const response = await fetch(`${API}/ask/stream`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ question: q }),
+        // Logged in: send the pass and the chat id, so the API saves this question in that chat.
+        headers: { "Content-Type": "application/json", ...(await authHeaders()) },
+        body: JSON.stringify(user ? { question: q, chat_id: chatId } : { question: q }),
       });
 
       // 422 = FastAPI rejected the request, e.g. the question is too short (min 5) or too long (max 300)
@@ -164,11 +184,22 @@ export default function Home() {
     const chat = chats.find((c) => c.id === id);
     if (!window.confirm(`Delete the chat "${chat?.title}"? This can't be undone.`)) return;
     setChats((old) => old.filter((c) => c.id !== id));
+    // Logged in: delete it from the database too. (A chat that was never saved isn't there: that's fine.)
+    if (user) deleteServerChat(id).catch(() => {});
     if (id === activeId) setActiveId(null);
   }
 
   const sidebar = (
-    <Sidebar chats={chats} activeId={activeId} onNew={newChat} onOpen={openChat} onDelete={deleteChat} />
+    <Sidebar
+      chats={chats}
+      activeId={activeId}
+      onNew={newChat}
+      onOpen={openChat}
+      onDelete={deleteChat}
+      user={user}
+      onSignIn={() => signIn("google")} // goes to Google's sign-in page, then comes back here
+      onSignOut={() => signOut()}
+    />
   );
 
   return (

@@ -210,6 +210,42 @@ Deleting an image can't be undone, so double-check you aren't deleting the newes
 
 ---
 
+## 5. Login (Google) — setup
+
+Login uses Auth.js on the website and a short signed pass (JWT) that the API checks.
+
+### 5.1 Database tables (once)
+
+```powershell
+uv run python -m finsight.db migrate migrations/001_users_chats.sql
+```
+
+### 5.2 Google OAuth client (once)
+
+In https://console.cloud.google.com (project `project-f5d94db9-14e8-4d48-b7e`):
+
+1. **APIs & Services → OAuth consent screen** (may be called **Google Auth Platform**): app name `FinSight`,
+   your email as support/developer contact, audience **External**. Under **Test users**, add your own Gmail.
+2. **APIs & Services → Credentials → Create credentials → OAuth client ID** → type **Web application**:
+   - **Authorized JavaScript origins:** `http://localhost:3000` (later also `https://fin-sight-one-wheat.vercel.app`)
+   - **Authorized redirect URIs:** `http://localhost:3000/api/auth/callback/google`
+     (later also `https://fin-sight-one-wheat.vercel.app/api/auth/callback/google`)
+3. Copy the **Client ID** and **Client secret** into `frontend/.env.local`:
+   `AUTH_GOOGLE_ID=...` and `AUTH_GOOGLE_SECRET=...`
+
+`frontend/.env.local` also has `AUTH_SECRET` (Auth.js's own cookie secret) and `AUTH_API_SECRET`, and the root
+`.env` has the **same** `AUTH_API_SECRET`. The website signs the pass with it; the API checks it.
+
+### 5.3 Online (when you deploy login)
+
+- **Cloud Run:** add `AUTH_API_SECRET` to Secret Manager (same value as in `.env`), then
+  `gcloud run services update finsight-api --region asia-south1 --update-secrets "AUTH_API_SECRET=AUTH_API_SECRET:latest"`
+- **Vercel → Settings → Environment Variables:** `AUTH_SECRET`, `AUTH_API_SECRET`, `AUTH_GOOGLE_ID`,
+  `AUTH_GOOGLE_SECRET` (same values as `frontend/.env.local`), then redeploy.
+- Add the Vercel origin and redirect URI to the Google OAuth client (5.2).
+
+---
+
 ## Settings reference
 
 | Setting | Where | Example |

@@ -9,21 +9,22 @@ import queue
 import threading
 import time
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from finsight.agents import format_value, route_question, same_unit, show_crore, to_crore
-from finsight.config import Settings
+from finsight.config import Settings, parse_origins
 from finsight.graph import REFUSAL, build_graph, find_citations
 from finsight.ingest import FILES, RAW_DIR
+from finsight import users
 
 app = FastAPI(title="FinSight")
 
 # Let the Next.js website call this API from the browser. Which websites are allowed comes from
 # the ALLOWED_ORIGINS setting: "a,b" -> ["a", "b"] (spaces and a trailing "/" are removed, since browsers send neither).
-ALLOWED_ORIGINS = [origin.strip().rstrip("/") for origin in Settings().allowed_origins.split(",") if origin.strip()]
+ALLOWED_ORIGINS = parse_origins(Settings().allowed_origins)   # see config.py
 app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
@@ -149,6 +150,8 @@ def next_steps(node, state, announced):
 # What the request body must look like: {"question": "..."}
 class AskRequest(BaseModel):
     question: str=Field(min_length=5,max_length=300)
+    # Logged-in users only: which of their chats this question belongs to, so we can save it there.
+    chat_id: str | None = Field(default=None, max_length=40)
 
 
 class AskResponse(BaseModel):
@@ -192,12 +195,24 @@ def sse(event, data):
 
 
 @app.post("/ask/stream")
-def ask_stream(request: AskRequest):
+def ask_stream(request: AskRequest, user=Depends(users.optional_user)):
     # Like /ask, but sends a message after EACH step, so the website can show progress
     # ("Searching the filings...") instead of a blank screen while it waits.
+    # Works for everyone. If the user is logged in (user is not None) and sends a chat_id, we also save
+    # the question and its answer in their chat in the database.
     question = request.question.strip()
     if not question:
         raise HTTPException(status_code=400, detail="Question is empty.")
+
+    def save(answer=None, error=None):
+        # Logged in + a chat_id: keep this question in the user's chat. A failed save must never
+        # break the answer the user already got, so problems are only printed in the server log.
+        if user is None or not request.chat_id:
+            return
+        try:
+            users.save_message(user, request.chat_id, question, result=answer, error=error)
+        except Exception as problem:
+            print(f"  Couldn't save the chat: {type(problem).__name__}")
 
     def run_graph(send):
         # Runs the graph and hands each event to send(). This runs in its own thread (see events() below).
@@ -217,7 +232,7 @@ def ask_stream(request: AskRequest):
                         send(sse("step", {"node": next_node, "message": message}))
 
             # All steps done: send the final answer, same fields as /ask.
-            send(sse("answer", {
+            answer = {
                 "question": question,
                 "companies": state["companies"],
                 "answer": state["answer"],
@@ -226,10 +241,14 @@ def ask_stream(request: AskRequest):
                 "model": state.get("model"),
                 "seconds": round(time.perf_counter() - start, 2),
                 **extra_fields(state),       # citations + facts
-            }))
+            }
+            send(sse("answer", answer))
+            save(answer=answer)
         except Exception:
             # Something went wrong (e.g. Gemini was down). Send a short, safe message, never the details.
-            send(sse("error", {"message": "Sorry, something went wrong while answering. Please try again."}))
+            message = "Sorry, something went wrong while answering. Please try again."
+            send(sse("error", {"message": message}))
+            save(error=message)
         finally:
             send(None)                       # None = "finished"
 
@@ -256,6 +275,49 @@ def ask_stream(request: AskRequest):
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},  # send each event right away
     )
+
+
+# ---------------------------------------------------------------------------
+# Saved chats (logged-in users only). users.required_user answers 401 "Please sign in." otherwise,
+# and every function in users.py only touches the caller's OWN chats.
+# ---------------------------------------------------------------------------
+class NewChat(BaseModel):
+    id: str = Field(min_length=1, max_length=40)
+    title: str = Field(min_length=1, max_length=100)
+
+
+@app.get("/chats")
+def get_chats(user=Depends(users.required_user)):
+    # All my chats, newest first, each with its questions and answers.
+    return users.list_chats(user)
+
+
+@app.post("/chats")
+def post_chat(chat: NewChat, user=Depends(users.required_user)):
+    # Make an empty chat. (Not needed for asking: /ask/stream makes the chat by itself on the first question.)
+    with users.connect() as conn:
+        if not users.create_chat(conn, users.user_id(conn, user), chat.id, chat.title):
+            raise HTTPException(status_code=409, detail="That chat id is taken.")
+    return {"id": chat.id, "title": chat.title}
+
+
+@app.delete("/chats/{chat_id}")
+def delete_one_chat(chat_id: str, user=Depends(users.required_user)):
+    if not users.delete_chat(user, chat_id):
+        raise HTTPException(status_code=404, detail="Chat not found.")
+    return {"deleted": 1}
+
+
+@app.delete("/chats")
+def delete_my_chats(user=Depends(users.required_user)):
+    # "Delete my chats" on the profile page: removes ALL of my chats and their messages.
+    return {"deleted": users.delete_all_chats(user)}
+
+
+@app.get("/me")
+def me(user=Depends(users.required_user)):
+    # For the profile page: name, email, member since, how many chats and questions.
+    return users.profile(user)
 
 
 # ---------------------------------------------------------------------------

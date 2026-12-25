@@ -33,3 +33,15 @@ class Settings(BaseSettings):
     # Locally that's the Next.js dev server; on Cloud Run, add the Vercel address, e.g.
     #   ALLOWED_ORIGINS=https://finsight.vercel.app,http://localhost:3000
     allowed_origins: str = "http://localhost:3000"
+
+    # Login: the website (Next.js) signs a short "pass" (a JWT) with this secret, and the API checks it
+    # with the same secret. Both sides must have the SAME value. Optional: without it, nobody is logged in
+    # and FinSight works exactly as before (chats stay in the browser).
+    auth_api_secret: SecretStr | None = None
+
+
+def parse_origins(text):
+    # The ALLOWED_ORIGINS setting -> a list of websites, e.g.
+    #   "https://a.vercel.app/, http://localhost:3000" -> ["https://a.vercel.app", "http://localhost:3000"]
+    # Spaces and a trailing "/" are removed (browsers send neither), and empty parts are skipped.
+    return [origin.strip().rstrip("/") for origin in text.split(",") if origin.strip()]

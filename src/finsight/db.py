@@ -57,3 +57,21 @@ def list_companies() -> list[tuple]:
     """Return every company as (id, ticker, name), in id order."""
     with connect() as conn:
         return conn.execute("SELECT id, ticker, name FROM companies ORDER BY id").fetchall()
+
+
+def run_migration(path: str) -> None:
+    """Run one migration file (e.g. migrations/001_users_chats.sql) against the database."""
+    sql = Path(path).read_text(encoding="utf-8")
+    with connect() as conn:
+        conn.execute(sql)
+    print(f"Ran {path}")
+
+
+if __name__ == "__main__":
+    # uv run python -m finsight.db migrate migrations/001_users_chats.sql
+    import sys
+
+    if len(sys.argv) == 3 and sys.argv[1] == "migrate":
+        run_migration(sys.argv[2])
+    else:
+        print("Usage: uv run python -m finsight.db migrate <file.sql>")
