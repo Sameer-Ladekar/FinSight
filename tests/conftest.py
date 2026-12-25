@@ -17,6 +17,7 @@ os.environ["DATABASE_URL"] = "postgresql://test:test@localhost:1/none"   # port 
 os.environ["GOOGLE_API_KEY"] = "fake-google-key"
 os.environ["GROQ_API_KEY"] = "fake-groq-key"
 os.environ["AUTH_API_SECRET"] = "test-secret-for-pytest-only-0123456789"
+os.environ["MCP_API_KEY"] = "test-mcp-key-for-pytest-only"
 os.environ["ALLOWED_ORIGINS"] = "http://localhost:3000"
 os.environ["LANGSMITH_TRACING"] = "false"                                  # don't send traces anywhere
 

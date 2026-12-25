@@ -12,20 +12,29 @@ Our server says "I have these 3 tools, here's what each one needs", and the AI a
 standard input/output (stdin/stdout). So NOTHING else may be printed to stdout, or the messages break.
 Our older code prints a few progress lines, so we send those to stderr instead (see quiet_prints).
 
+"streamable HTTP" transport (phase 2): the same 3 tools over the internet, at /mcp on our API
+(api.py mounts http_app() below). Anyone could reach that address, so every request must carry
+our secret key:  Authorization: Bearer <MCP_API_KEY>   (see RequireApiKey).
+
 Run it:
-    uv run python -m finsight.mcp_server                       (waits for an AI app to talk to it)
+    uv run python -m finsight.mcp_server                       (stdio: waits for an AI app to talk to it)
     npx @modelcontextprotocol/inspector uv run python -m finsight.mcp_server    (test it in a web page)
+    uv run uvicorn finsight.api:app --port 8000                (HTTP: then use http://localhost:8000/mcp)
 """
 
 import contextlib
+import hmac
+import json
 import sys
 from typing import TypedDict
 
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
+from finsight.config import Settings
 from finsight.graph import ALL_COMPANIES, ALL_QUARTERS, COMPANY_NAMES, REFUSAL, find_citations, retrieve
 from finsight.ingest import FILES
+from finsight.links import filing_url
 
 server = MCPServer(
     name="finsight",
@@ -84,18 +93,19 @@ def quiet_prints():
 class Filing(TypedDict):
     company: str
     quarter: str
-    source: str
+    source: str            # the company's official page for this filing
+    pdf: str | None        # a link to the PDF itself
 
 
 class Page(TypedDict):
     citation: str
     text: str
-    source: str | None
+    url: str | None        # opens the PDF at this page (the same link the website uses)
 
 
 class Source(TypedDict):
     citation: str
-    source: str | None
+    url: str | None        # opens the PDF at the cited page
 
 
 class Answer(TypedDict):
@@ -105,8 +115,9 @@ class Answer(TypedDict):
     model: str | None      # which AI wrote the sentences (Gemini, or Groq as backup)
 
 
-# Where each filing came from officially: (ticker, quarter) -> link
-SOURCE_URLS = {(ticker, quarter): url for file_name, ticker, quarter, url in FILES}
+def pdf_link(ticker, quarter, page):
+    # The same link the website shows, but always a full address (an MCP answer is read outside our website).
+    return filing_url(ticker, quarter, page, api_url=Settings().public_api_url.rstrip("/"))
 
 
 # ---------------------------------------------------------------------------
@@ -115,8 +126,11 @@ SOURCE_URLS = {(ticker, quarter): url for file_name, ticker, quarter, url in FIL
 # ---------------------------------------------------------------------------
 @server.tool()
 def list_filings() -> list[Filing]:
-    """List the official filings FinSight can answer from: company ticker, quarter and source link."""
-    return [{"company": ticker, "quarter": quarter, "source": url} for file_name, ticker, quarter, url in FILES]
+    """List the official filings FinSight can answer from: company ticker, quarter, official source and PDF link."""
+    return [
+        {"company": ticker, "quarter": quarter, "source": url, "pdf": pdf_link(ticker, quarter, 1)}
+        for file_name, ticker, quarter, url in FILES
+    ]
 
 
 @server.tool()
@@ -142,7 +156,7 @@ def search_filings(question: str, company: str, quarter: str = "Q2 FY27", limit:
         {
             "citation": f"[{t} {q}, page {page_number}]",
             "text": text[:SNIPPET_LENGTH],
-            "source": SOURCE_URLS.get((t, q)),
+            "url": pdf_link(t, q, page_number),
         }
         for t, q, page_number, text in pages[:limit]
     ]
@@ -167,7 +181,7 @@ def ask_finsight(question: str) -> Answer:
         "answer": answer,
         "refused": REFUSAL in answer,
         "sources": [
-            {"citation": f"[{t} {q}, page {p}]", "source": SOURCE_URLS.get((t, q))} for t, q, p in citations
+            {"citation": f"[{t} {q}, page {p}]", "url": pdf_link(t, q, p)} for t, q, p in citations
         ],
         "model": result.get("model"),
     }
@@ -183,6 +197,62 @@ def get_graph():
         from finsight.graph import build_graph
         _graph = build_graph()
     return _graph
+
+
+# ---------------------------------------------------------------------------
+# Phase 2: MCP over HTTP, protected by an API key
+# ---------------------------------------------------------------------------
+class RequireApiKey:
+    """
+    A "gatekeeper" in front of /mcp: it lets a request through only if it carries our key.
+
+    It's plain ASGI (the way Python web servers pass requests around): `scope` describes the request,
+    `receive`/`send` read the body and write the reply. Requests for other addresses pass straight through.
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or not scope["path"].startswith("/mcp"):
+            return await self.app(scope, receive, send)
+
+        key = Settings().mcp_api_key
+        if key is None:
+            return await reply(send, 503, "MCP over HTTP is switched off (no MCP_API_KEY is set).")
+
+        # The "Authorization" header, e.g. "Bearer abc123". Headers arrive as (name, value) bytes.
+        headers = dict(scope["headers"])
+        given = headers.get(b"authorization", b"").decode("latin-1")
+        expected = f"Bearer {key.get_secret_value()}"
+        # compare_digest takes the same time whether the first or the last letter is wrong,
+        # so nobody can guess the key letter by letter by timing our answers.
+        if not hmac.compare_digest(given.encode(), expected.encode()):
+            return await reply(send, 401, "Missing or wrong API key. Send: Authorization: Bearer <your key>",
+                               extra_headers=[(b"www-authenticate", b"Bearer")])
+        return await self.app(scope, receive, send)
+
+
+async def reply(send, status, message, extra_headers=()):
+    # Send a small JSON error reply, without passing the request on.
+    body = json.dumps({"detail": message}).encode()
+    await send({"type": "http.response.start", "status": status,
+                "headers": [(b"content-type", b"application/json"), *extra_headers]})
+    await send({"type": "http.response.body", "body": body})
+
+
+def http_app():
+    """
+    The MCP server as a web app that answers at /mcp, wrapped in the key check.
+
+    stateless_http=True: every request stands on its own (no "session" kept in memory). Cloud Run may run
+    2 copies of our API or restart it at any time, so remembering sessions in one copy wouldn't work.
+    json_response=True: answer with plain JSON instead of a stream (simpler, and our tools reply once).
+    host="0.0.0.0": we run on the internet, not only on this laptop (the API key does the protecting).
+    """
+    app = server.streamable_http_app(streamable_http_path="/mcp", stateless_http=True,
+                                     json_response=True, host="0.0.0.0")
+    return RequireApiKey(app)
 
 
 if __name__ == "__main__":

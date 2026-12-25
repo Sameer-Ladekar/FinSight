@@ -246,6 +246,23 @@ In https://console.cloud.google.com (project `project-f5d94db9-14e8-4d48-b7e`):
 
 ---
 
+## 6. MCP over the internet (`/mcp`)
+
+The API also serves FinSight's 3 MCP tools at `https://finsight-api-f5adli3wya-el.a.run.app/mcp`.
+Every request must send the key: `Authorization: Bearer <MCP_API_KEY>`. Without the secret, `/mcp` answers 503.
+
+1. **Secret Manager → + Create secret:** name `MCP_API_KEY`, value = what's after `MCP_API_KEY=` in the root `.env`.
+2. Deploy, adding the secret (once; later deploys keep it):
+
+```powershell
+gcloud run deploy finsight-api --source . --region asia-south1 --update-secrets "MCP_API_KEY=MCP_API_KEY:latest"
+```
+
+**New key** (if it leaks): make a new value, add it as a new version of the secret in Secret Manager
+(**+ New version**), then redeploy with the short command. Old key stops working.
+
+---
+
 ## Settings reference
 
 | Setting | Where | Example |

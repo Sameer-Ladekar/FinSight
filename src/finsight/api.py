@@ -4,6 +4,7 @@
 Then open http://localhost:8000/docs to try it in the browser.
 """
 
+import contextlib
 import json
 import queue
 import threading
@@ -18,9 +19,18 @@ from finsight.agents import format_value, route_question, same_unit, show_crore,
 from finsight.config import Settings, parse_origins
 from finsight.graph import REFUSAL, build_graph, find_citations
 from finsight.ingest import FILES, RAW_DIR
-from finsight import users
+from finsight.links import filing_url
+from finsight import mcp_server, users
 
-app = FastAPI(title="FinSight")
+@contextlib.asynccontextmanager
+async def lifespan(app):
+    # Runs once when the API starts (before "yield") and once when it stops (after).
+    # The MCP part needs its "session manager" running in the background while the API is up.
+    async with mcp_server.server.session_manager.run():
+        yield
+
+
+app = FastAPI(title="FinSight", lifespan=lifespan)
 
 # Let the Next.js website call this API from the browser. Which websites are allowed comes from
 # the ALLOWED_ORIGINS setting: "a,b" -> ["a", "b"] (spaces and a trailing "/" are removed, since browsers send neither).
@@ -39,20 +49,7 @@ graph = build_graph()
 # ---------------------------------------------------------------------------
 # Links to the filings
 # ---------------------------------------------------------------------------
-# (ticker, quarter) -> the PDF file name and the official web address, from ingest.py's FILES list.
-FILINGS = {(ticker, quarter): (file_name, source_url) for file_name, ticker, quarter, source_url in FILES}
-
-
-def filing_url(ticker, quarter, page):
-    # A link that opens the filing at the right page. "#page=7" tells the browser's PDF viewer which page to show.
-    #   - if the official address is the PDF itself, link straight to the company's website
-    #   - otherwise (it's only an "investor relations" page), link to our own copy of that PDF (see /filings below)
-    file_name, source_url = FILINGS.get((ticker, quarter), (None, None))
-    if source_url and source_url.lower().endswith(".pdf"):
-        return f"{source_url}#page={page}"
-    if file_name:
-        return f"/filings/{file_name}#page={page}"   # relative: the website puts the API address in front
-    return None
+# filing_url (in links.py) gives the link that opens a filing at the cited page.
 
 
 def extra_fields(state):
@@ -330,3 +327,11 @@ def health():
     return {
     "status" : "ok"
     }
+
+
+# ---------------------------------------------------------------------------
+# MCP over HTTP: the same 3 tools as the stdio MCP server, at /mcp (see mcp_server.py).
+# Mounted LAST, so every address above is matched first; only what's left reaches the MCP app.
+# ---------------------------------------------------------------------------
+mcp_http = mcp_server.http_app()   # also creates the session manager that lifespan() starts
+app.mount("/", mcp_http)

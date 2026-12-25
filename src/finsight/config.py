@@ -39,6 +39,15 @@ class Settings(BaseSettings):
     # and FinSight works exactly as before (chats stay in the browser).
     auth_api_secret: SecretStr | None = None
 
+    # MCP over the internet (the /mcp address on the API): AI apps must send this key as
+    #   Authorization: Bearer <MCP_API_KEY>
+    # Optional: without it, /mcp is switched off (the local "stdio" MCP server works without a key).
+    mcp_api_key: SecretStr | None = None
+
+    # The API's public address. MCP answers use it for links to our own copies of the filings
+    # (the website doesn't need it: it already knows where the API is).
+    public_api_url: str = "https://finsight-api-f5adli3wya-el.a.run.app"
+
 
 def parse_origins(text):
     # The ALLOWED_ORIGINS setting -> a list of websites, e.g.

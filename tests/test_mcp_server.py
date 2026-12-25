@@ -46,7 +46,9 @@ async def test_list_filings_has_all_ten_filings():
     assert not result.is_error
     filings = result.structured_content["result"]
     assert len(filings) == 10
-    assert {"company": "TCS", "quarter": "Q2 FY27", "source": "https://www.tcs.com"} in filings
+    tcs = next(f for f in filings if f["company"] == "TCS" and f["quarter"] == "Q2 FY27")
+    assert tcs["source"] == "https://www.tcs.com"              # the official page
+    assert tcs["pdf"].endswith("/filings/tcs_q2fy27_press_inr.pdf#page=1")   # our copy of the PDF
 
 
 async def test_search_filings_returns_citations(monkeypatch):
@@ -64,6 +66,7 @@ async def test_search_filings_returns_citations(monkeypatch):
     page = result.structured_content["result"][0]
     assert page["citation"] == "[TCS Q2 FY27, page 1]"
     assert len(page["text"]) == mcp_server.SNIPPET_LENGTH                      # long pages are shortened
+    assert page["url"].startswith("https://") and page["url"].endswith("#page=1")   # a full link, at the page
 
 
 @pytest.mark.parametrize("arguments, message", [
@@ -92,7 +95,10 @@ async def test_ask_finsight_returns_answer_and_sources(monkeypatch):
     assert not result.is_error
     data = result.structured_content
     assert data["refused"] is False
-    assert data["sources"] == [{"citation": "[TCS Q2 FY27, page 1]", "source": "https://www.tcs.com"}]
+    assert data["sources"] == [{
+        "citation": "[TCS Q2 FY27, page 1]",
+        "url": "https://finsight-api-f5adli3wya-el.a.run.app/filings/tcs_q2fy27_press_inr.pdf#page=1",
+    }]
     assert data["model"] == "fake-model"
 
 
