@@ -44,6 +44,10 @@ COMPARE_WORDS = GROWTH_WORDS + ["compare", "comparison", "higher", "highest", "l
 def route_question(state):
     question = state["question"].lower()
 
+    # "Should I buy TCS shares?" -> a fixed, friendly "no advice" reply (see small_talk below). No search, no AI.
+    if asks_for_advice(question):
+        return "small_talk"
+
     # "Hi I am Sameer" names no company and no financial number: don't search 5 companies for it,
     # just say what FinSight can do (no AI call, so it's instant and free).
     if not names_a_company(question) and not is_about_finance(question):
@@ -60,6 +64,23 @@ def route_question(state):
 FINANCE_WORDS = ["company", "companies", "quarter", "quarterly", "q1", "q2", "q3", "q4", "fy27", "fy26",
                  "results", "earnings", "margin", "profit", "cost", "costs", "grow", "growth", "filing", "filings",
                  "money", "shares", "stock", "buy", "sell", "invest", "highest", "lowest"]
+
+
+# Investment-advice questions. FinSight never gives advice, so these get ADVICE_REPLY instead of a search.
+ADVICE_REPLY = "I can't give investment advice, but I can tell you what the filings say."
+ADVICE_PATTERNS = [
+    r"\bshould i\b.*\b(buy|sell|hold|invest|exit|keep)\b",   # "Should I sell my TCS shares?"
+    r"\b(good|bad|safe|right) (investment|stock|buy|time to (buy|sell|invest))\b",   # "Is Infosys a good investment?"
+    r"\bworth (buying|investing)\b",
+    r"\bbuy or sell\b",
+    r"\b(recommend|suggest)\b.*\b(stock|share|shares|buy|sell|invest)\b",
+    r"\b(price target|target price)\b",
+    r"\bwill\b.*\b(stock|share|shares|share price)\b.*\b(go up|go down|rise|fall)\b",
+]
+
+
+def asks_for_advice(question):
+    return any(re.search(pattern, question.lower()) for pattern in ADVICE_PATTERNS)
 
 
 def names_a_company(question):
@@ -112,6 +133,10 @@ def small_talk(state):
     # Greetings and off-topic messages ("hi", "why are you repeating what I say").
     # 1. Ask a fast AI for a short, natural reply: Groq first (fastest), then Gemini.
     # 2. If both fail, or the reply breaks our rules, use a fixed reply written by us.
+    if asks_for_advice(state["question"]):
+        # A fixed sentence written by us: no AI call, so it can never slip in advice or a number.
+        return {"answer": ADVICE_REPLY, "pages": [], "tries": 0, "unverified_numbers": [], "model": None}
+
     settings = Settings()
     prompt = SMALL_TALK_PROMPT.format(question=state["question"])
 

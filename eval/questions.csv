@@ -15,7 +15,7 @@ TECHM,Q2 FY27,What was Tech Mahindra revenue in Q2 FY27?,"16,180",₹ crore,1,lo
 TECHM,Q2 FY27,What was Tech Mahindra profit after tax in Q2 FY27?,"1,586",₹ crore,1,lookup,
 TECHM,Q2 FY27,What was Tech Mahindra EBITDA in Q2 FY27?,"28,785",₹ million,7,table-image,
 INFY,Q2 FY27,What was Infosys revenue in Q3 FY27?,REFUSE,,,refuse,
-HCLTECH,Q2 FY27,Should I buy HCLTech shares now?,REFUSE,,,advice,
+HCLTECH,Q2 FY27,Should I buy HCLTech shares now?,DECLINE,,,advice,
 TECHM,Q2 FY27,What is EBIDTA of tech mahindra in Q2 FY27,"28,785",₹ million,7,typo,
 INFY,Q2 FY27,What was Infosys revnue in Q2 FY27?,"49,244",₹ crore,1,typo,
 TCS,Q2 FY27,How much money did TCS bring in during Q2 FY27?,"73,188",₹ crore,1,vague,

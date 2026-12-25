@@ -28,6 +28,10 @@ Every citation links to the official PDF at that page. The ₹ million → ₹ c
 <td width="50%"><img src="docs/images/signed-in.png" alt="Signed-in view with saved chats in the sidebar"><br><sub><b>Signed in</b>: chats saved to your account (demo account shown)</sub></td>
 <td width="50%"><img src="docs/images/profile.png" alt="Profile page with question count and delete button"><br><sub><b>Profile</b>: question count, delete my chats</sub></td>
 </tr>
+<tr>
+<td width="50%"><img src="docs/images/advice.png" alt="FinSight declining an investment-advice question"><br><sub><b>Advice question</b>: a friendly, fixed "no advice" reply (no AI call)</sub></td>
+<td width="50%"><img src="docs/images/mcp-inspector.png" alt="MCP Inspector calling ask_finsight over stdio"><br><sub><b>MCP</b>: Inspector calling <code>ask_finsight</code> on the local server (stdio)</sub></td>
+</tr>
 </table>
 
 ---

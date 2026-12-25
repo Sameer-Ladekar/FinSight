@@ -57,3 +57,19 @@ def test_route_single_and_multi():
     assert route("Did TCS revenue grow from Q1 to Q2 FY27?") == "multi"             # 2 quarters
     assert route("Which had the higher margin in Q2 FY27, Infosys or Wipro?") == "multi"
     assert route("Which company had the highest revenue in Q2 FY27?") == "multi"   # all 5 companies
+
+
+def test_advice_questions_get_the_no_advice_reply():
+    from finsight import agents
+    for q in ["Should I buy HCLTech shares now?", "Should I sell my TCS shares?",
+              "Is Infosys a good investment right now?", "Is Wipro worth buying?"]:
+        assert agents.asks_for_advice(q), q
+        assert route(q) == "small_talk"
+        assert agents.small_talk({"question": q})["answer"] == agents.ADVICE_REPLY   # fixed text, no AI call
+
+
+def test_normal_questions_are_not_advice():
+    from finsight import agents
+    for q in ["What was TCS revenue in Q2 FY27?", "Which had the higher operating margin in Q2 FY27, Infosys or Wipro?",
+              "Did Infosys revenue grow from Q1 to Q2 FY27?", "What were HCLTech bookings in Q2 FY27?"]:
+        assert not agents.asks_for_advice(q), q
