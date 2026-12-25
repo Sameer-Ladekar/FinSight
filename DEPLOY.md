@@ -116,7 +116,15 @@ curl.exe https://finsight-api-xxxxxxxxxx.asia-south1.run.app/health
 
 It should print `{"status":"ok"}`.
 
-**To update the API later:** run the same `gcloud run deploy` command again, then clean up old images (step 4).
+**To update the API later**, use the short command. It uploads the new code and keeps every existing
+setting (secrets, memory, instances, `ALLOWED_ORIGINS`):
+
+```powershell
+gcloud run deploy finsight-api --source . --region asia-south1
+```
+
+Don't re-run the long first-time command: `--set-env-vars` replaces **all** environment variables, so it
+would remove `ALLOWED_ORIGINS` (step 3) and the website would stop working. Then clean up old images (step 4).
 
 ---
 

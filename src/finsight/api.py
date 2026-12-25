@@ -5,6 +5,8 @@ Then open http://localhost:8000/docs to try it in the browser.
 """
 
 import json
+import queue
+import threading
 import time
 
 from fastapi import FastAPI, HTTPException
@@ -188,12 +190,13 @@ def ask_stream(request: AskRequest):
     if not question:
         raise HTTPException(status_code=400, detail="Question is empty.")
 
-    def events():
+    def run_graph(send):
+        # Runs the graph and hands each event to send(). This runs in its own thread (see events() below).
         start = time.perf_counter()
         state = {"question": question, "tries": 0}
         try:
             # Announce the first step straight away, before anything runs.
-            yield sse("step", {"node": "find_company", "message": STEP_MESSAGES["find_company"]})
+            send(sse("step", {"node": "find_company", "message": STEP_MESSAGES["find_company"]}))
 
             # stream_mode="updates" gives us {node_name: what_that_node_changed} after every step.
             announced = set()
@@ -202,10 +205,10 @@ def ask_stream(request: AskRequest):
                     state.update(changes or {})     # keep track of the full state as we go
                     for next_node, message in next_steps(node, state, announced):
                         announced.add(next_node)
-                        yield sse("step", {"node": next_node, "message": message})
+                        send(sse("step", {"node": next_node, "message": message}))
 
             # All steps done: send the final answer, same fields as /ask.
-            yield sse("answer", {
+            send(sse("answer", {
                 "question": question,
                 "companies": state["companies"],
                 "answer": state["answer"],
@@ -214,10 +217,30 @@ def ask_stream(request: AskRequest):
                 "model": state.get("model"),
                 "seconds": round(time.perf_counter() - start, 2),
                 **extra_fields(state),       # citations + facts
-            })
+            }))
         except Exception:
             # Something went wrong (e.g. Gemini was down). Send a short, safe message, never the details.
-            yield sse("error", {"message": "Sorry, something went wrong while answering. Please try again."})
+            send(sse("error", {"message": "Sorry, something went wrong while answering. Please try again."}))
+        finally:
+            send(None)                       # None = "finished"
+
+    def events():
+        # If Gemini is slow (or busy and we wait to retry), nothing is sent for a minute or more, and
+        # networks often cut a connection that stays silent that long; the website then says
+        # "Can't reach the API". So the graph runs in a separate thread, and while we wait for its next
+        # event we send a tiny "keep-alive" comment every 10 seconds. Lines starting with ":" are
+        # comments in Server-Sent Events: the website ignores them, but the connection stays open.
+        events_waiting = queue.Queue()
+        threading.Thread(target=run_graph, args=(events_waiting.put,), daemon=True).start()
+        while True:
+            try:
+                event = events_waiting.get(timeout=10)
+            except queue.Empty:
+                yield ": keep-alive\n\n"
+                continue
+            if event is None:
+                break
+            yield event
 
     return StreamingResponse(
         events(),
