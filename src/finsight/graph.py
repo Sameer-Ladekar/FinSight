@@ -8,6 +8,7 @@ import sys
 import time
 from typing import Annotated, TypedDict
 
+import httpx
 import httpx2
 from dotenv import load_dotenv
 from google import genai
@@ -91,6 +92,7 @@ class State(TypedDict):
     answer: str
     tries: int
     unverified_numbers: list
+    model: str                                    # which AI model wrote the answer (Gemini, or Groq as backup)
     # Used only by the multi-agent path (see agents.py):
     metric: str                                   # what to look up, e.g. "revenue"
     tasks: list                                   # one task per (company, quarter)
@@ -225,30 +227,75 @@ def generate(state):
         prompt += f"[{ticker} {quarter}, page {page_number}]\n{text}\n\n"
     prompt += "Question: " + state["question"]
 
-    answer = ask_gemini(prompt)
-    return {"answer": answer, "tries": state["tries"] + 1}
+    answer, model = ask_llm(prompt)
+    return {"answer": answer, "tries": state["tries"] + 1, "model": model}
 
 
-@traceable(run_type="llm", name="gemini")   # LangSmith shows the full prompt, the answer and the time taken
-def ask_gemini(prompt, json_output=False):
-    # json_output=True asks Gemini to reply with JSON only (used by the multi-agent path in agents.py).
+@traceable(run_type="llm", name="llm")   # LangSmith shows the full prompt, the answer and the time taken
+def ask_llm(prompt, json_output=False):
+    """
+    Ask an AI model and return (answer_text, name_of_the_model_that_answered).
+
+    Normally Gemini answers. Gemini is sometimes overloaded (503) or too slow (timeout):
+      - with a Groq key:    try Gemini again ONCE after 5 seconds, then ask Groq instead
+      - without a Groq key: try Gemini up to 3 times, 20 seconds apart (the old way)
+
+    json_output=True asks for a JSON-only reply (used by the multi-agent path in agents.py).
+    """
     settings = Settings()
+    has_groq = settings.groq_api_key is not None
+
+    tries, wait = (2, 5) if has_groq else (3, 20)
+    for attempt in range(tries):
+        try:
+            return ask_gemini_once(prompt, json_output, settings), settings.llm_model
+        except GEMINI_BUSY_ERRORS:
+            if attempt == tries - 1:
+                if not has_groq:
+                    raise
+                break                        # Gemini is still busy: go to Groq below
+            print(f"  Gemini is busy, trying again in {wait} seconds...")
+            time.sleep(wait)
+
+    print(f"  Gemini is still busy, asking Groq ({settings.groq_model}) instead...")
+    return ask_groq_once(prompt, json_output, settings), settings.groq_model
+
+
+def ask_gemini(prompt, json_output=False):
+    # The same as ask_llm, but returns only the text (for code that doesn't care which model answered).
+    return ask_llm(prompt, json_output)[0]
+
+
+def ask_gemini_once(prompt, json_output, settings):
     client = genai.Client(
         api_key=settings.google_api_key.get_secret_value(),
         http_options=types.HttpOptions(timeout=GEMINI_TIMEOUT_MS),
     )
     config = types.GenerateContentConfig(response_mime_type="application/json") if json_output else None
-    # Gemini is sometimes overloaded (503) or too slow (timeout), so try up to 3 times, waiting a bit in between.
-    for attempt in range(3):
-        try:
-            response = client.models.generate_content(model=settings.llm_model, contents=prompt, config=config)
-            break
-        except GEMINI_BUSY_ERRORS:
-            if attempt == 2:
-                raise
-            print("  Gemini is busy, trying again in 20 seconds...")
-            time.sleep(20)
+    response = client.models.generate_content(model=settings.llm_model, contents=prompt, config=config)
     return response.text.strip()
+
+
+GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
+
+
+def ask_groq_once(prompt, json_output, settings):
+    # Groq speaks the same "language" (API) as OpenAI: we send a list of messages, it sends back a "choice".
+    body = {
+        "model": settings.groq_model,
+        "messages": [{"role": "user", "content": prompt}],
+        "temperature": 0,          # 0 = no creativity: the same question gets the same answer
+    }
+    if json_output:
+        body["response_format"] = {"type": "json_object"}   # JSON-only reply, like Gemini's json mode
+    response = httpx.post(
+        GROQ_URL,
+        json=body,
+        headers={"Authorization": "Bearer " + settings.groq_api_key.get_secret_value()},
+        timeout=GEMINI_TIMEOUT_MS / 1000,  # httpx wants seconds
+    )
+    response.raise_for_status()         # stop with an error on 4xx/5xx (e.g. a wrong key or model name)
+    return response.json()["choices"][0]["message"]["content"].strip()
 
 
 def find_citations(answer):
@@ -403,5 +450,6 @@ if __name__ == "__main__":
     print("Companies:", result["companies"])
     print("Pages:", [f"{ticker} {quarter} p{page_number}" for ticker, quarter, page_number, text in result["pages"]])
     print("Tries:", result["tries"])
+    print("Model:", result.get("model"))
     print("Unverified numbers:", result["unverified_numbers"])
     print("Answer:", result["answer"])

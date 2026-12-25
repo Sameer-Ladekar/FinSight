@@ -24,3 +24,7 @@ class Settings(BaseSettings):
     # To use the real key, call settings.google_api_key.get_secret_value().
     google_api_key: SecretStr
     llm_model: str = "gemini-3.8-flash"  # which Gemini model answers questions
+
+    # Groq = the backup AI, used only when Gemini is busy. Optional: with no key, we just keep retrying Gemini.
+    groq_api_key: SecretStr | None = None
+    groq_model: str = "openai/gpt-oss-120b"   # fallback if unavailable: "llama-3.3-70b-versatile"

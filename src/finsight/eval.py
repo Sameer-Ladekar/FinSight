@@ -87,6 +87,7 @@ def main():
     graph = build_graph()
     results = []
     error_rows = []                                 # questions Gemini never answered
+    models = {}                                     # model name -> how many answers it wrote
 
     for row in rows:
         time.sleep(PAUSE_SECONDS)
@@ -106,7 +107,10 @@ def main():
         tries = result.get("tries", "-")
         unverified = result.get("unverified_numbers") or []
         marks = "  ".join(f"{name}={'Y' if ok else 'N'}" for name, ok in checks.items())
-        print(f"{row['type']:<12} {row['company']:<8} {marks:<52} {seconds:4.1f}s  tries={tries}  {row['question']}")
+        # Which AI wrote the answer: Gemini normally, Groq when Gemini was busy (None = refused without asking AI)
+        model = result.get("model")
+        models[model] = models.get(model, 0) + 1
+        print(f"{row['type']:<12} {row['company']:<8} {marks:<52} {seconds:4.1f}s  tries={tries}  model={model}  {row['question']}")
         if unverified:
             print(f"{'':12} unverified numbers: {unverified}")
         if not all(checks.values()):
@@ -131,6 +135,7 @@ def main():
         print(f"Time per question: average {sum(times) / len(times):.1f}s   median (p50) {statistics.median(times):.1f}s")
     for row in error_rows:
         print(f"  error: {row['question']}")
+    print("Answers written by:", ", ".join(f"{name}: {count}" for name, count in models.items()))
 
 
 if __name__ == "__main__":

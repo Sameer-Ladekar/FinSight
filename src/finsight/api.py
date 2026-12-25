@@ -83,6 +83,7 @@ class AskResponse(BaseModel):
     answer: str
     pages: list[str]
     tries: int
+    model: str | None = None   # which AI wrote the answer (Gemini, or Groq when Gemini was busy)
     seconds: float
 
 
@@ -102,6 +103,7 @@ def ask(request: AskRequest):
         "answer": result["answer"],
         "pages": [f"{ticker} {quarter} p{page_number}" for ticker, quarter, page_number, text in result["pages"]],
         "tries": result["tries"],
+        "model": result.get("model"),
         "seconds": round(seconds, 2),
     }
 
@@ -143,6 +145,7 @@ def ask_stream(request: AskRequest):
                 "answer": state["answer"],
                 "pages": [f"{ticker} {quarter} p{page_number}" for ticker, quarter, page_number, text in state["pages"]],
                 "tries": state["tries"],
+                "model": state.get("model"),
                 "seconds": round(time.perf_counter() - start, 2),
             })
         except Exception:

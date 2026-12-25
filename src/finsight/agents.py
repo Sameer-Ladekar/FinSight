@@ -24,6 +24,7 @@ from finsight.graph import (
     GROWTH_WORDS,
     REFUSAL,
     ask_gemini,
+    ask_llm,
     is_number_on_page,
     retrieve,
 )
@@ -157,9 +158,10 @@ def researcher(payload):
 
     # Ask Gemini. If the reply isn't valid JSON, treat it as "not found".
     try:
-        reply = json.loads(ask_gemini(prompt, json_output=True))
+        text, model = ask_llm(prompt, json_output=True)
+        reply = json.loads(text)
     except (json.JSONDecodeError, TypeError):
-        reply = {}
+        reply, model = {}, None
     value, unit, page = reply.get("value"), reply.get("unit"), reply.get("page")
 
     # Check it straight away (see check_finding below).
@@ -167,7 +169,7 @@ def researcher(payload):
     problem = check_finding(value, unit, reply.get("quote"), page, page_row, task["metric"])
 
     finding = {**task, "value": value, "unit": unit, "page": page, "quote": reply.get("quote"),
-               "verified": problem is None, "problem": problem, "page_row": page_row}
+               "verified": problem is None, "problem": problem, "page_row": page_row, "model": model}
     return {"findings": [finding]}   # "findings" has a reducer, so this is ADDED to the list
 
 
@@ -411,8 +413,8 @@ def writer(state):
 
     prompt = WRITER_PROMPT.format(facts="\n".join(fact_lines), calculations="\n".join(lines) or "(none)",
                                   question=state["question"])
-    answer = ask_gemini(prompt)
+    answer, model = ask_llm(prompt)
 
     # The verify step checks the answer's numbers against these pages (the ones the facts came from).
     pages = [f["page_row"] for f in facts if f["verified"]]
-    return {"answer": answer, "tries": state["tries"] + 1, "pages": pages, "computed_numbers": numbers}
+    return {"answer": answer, "tries": state["tries"] + 1, "pages": pages, "computed_numbers": numbers, "model": model}
