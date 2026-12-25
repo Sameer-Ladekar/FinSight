@@ -10,7 +10,9 @@ COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
 # 3. Run as a normal user (ID 1000), not as "root": safer, because the app can't change the system.
 #    Every file and cache folder belongs to this user, so it can be written to at runtime.
 #    (Their home folder /home/user is where the caches go.)
-RUN useradd -m -u 1000 user
+#    We also make the app folder now and give it to the user: otherwise WORKDIR (below) creates it as "root",
+#    and installing the packages into it fails with "permission denied".
+RUN useradd -m -u 1000 user && mkdir -p /home/user/app && chown user:user /home/user/app
 USER user
 ENV HOME=/home/user \
     PATH=/home/user/.local/bin:$PATH

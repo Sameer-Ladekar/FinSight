@@ -66,6 +66,21 @@ Then (replace `NUMBER` with what it printed):
 gcloud projects add-iam-policy-binding project-f5d94db9-14e8-4d48-b7e --member="serviceAccount:NUMBER-compute@developer.gserviceaccount.com" --role="roles/secretmanager.secretAccessor"
 ```
 
+New projects also don't let this account build the code you upload (the deploy fails with
+`storage.objects.get` … `forbidden`). Give it the "Cloud Run Builder" role:
+
+```powershell
+gcloud projects add-iam-policy-binding project-f5d94db9-14e8-4d48-b7e --member="serviceAccount:NUMBER-compute@developer.gserviceaccount.com" --role="roles/run.builder"
+```
+
+And let it write build logs (otherwise a failed build shows no error message):
+
+```powershell
+gcloud projects add-iam-policy-binding project-f5d94db9-14e8-4d48-b7e --member="serviceAccount:NUMBER-compute@developer.gserviceaccount.com" --role="roles/logging.logWriter"
+```
+
+Wait 1–2 minutes before deploying (new permissions take a moment to apply).
+
 ---
 
 ## 1. Deploy the API to Cloud Run
