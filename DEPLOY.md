@@ -1,0 +1,202 @@
+# Deploying FinSight
+
+Two parts, deployed separately:
+
+| Part | What it is | Where it runs |
+|---|---|---|
+| **API** | FastAPI + LangGraph (`src/finsight`), built from the `Dockerfile` | Google Cloud Run (region `asia-south1`, Mumbai) |
+| **Website** | Next.js (`frontend/`) | Vercel |
+
+The website calls the API from the browser, so the two must know about each other:
+
+- the **website** needs the API's address: `NEXT_PUBLIC_API_URL`
+- the **API** needs the website's address, to allow it (CORS): `ALLOWED_ORIGINS`
+
+So the order is: 1) deploy the API, 2) deploy the website with the API's address, 3) tell the API the website's address.
+
+Commands are for PowerShell, run from the `finsight` folder. Your project ID is
+`project-f5d94db9-14e8-4d48-b7e` (check with `gcloud config get-value project`).
+
+---
+
+## 0. One-time setup
+
+### 0.1 Billing and a budget alert
+
+1. Billing must be **enabled** on the project (after the prepayment). Check:
+
+   ```powershell
+   gcloud billing projects describe project-f5d94db9-14e8-4d48-b7e
+   ```
+
+   It should say `billingEnabled: true`.
+
+2. Set a budget alert so Google emails you if any spending starts: https://console.cloud.google.com/billing →
+   **Budgets & alerts → Create budget**, e.g. ₹100, alerts at 50% / 90% / 100%.
+   (An alert only warns you; it doesn't stop anything.)
+
+### 0.2 Turn on the services we use
+
+```powershell
+gcloud services enable run.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com secretmanager.googleapis.com
+```
+
+### 0.3 Store the keys as secrets
+
+Keys never go in the code or the deploy command. They go in **Secret Manager**:
+https://console.cloud.google.com/security/secret-manager → **Create secret**, three times:
+
+| Secret name | Secret value (paste from your `.env`) |
+|---|---|
+| `DATABASE_URL` | the Neon connection string |
+| `GOOGLE_API_KEY` | the Gemini key |
+| `GROQ_API_KEY` | the Groq key |
+
+Leave the other options as they are → **Create secret**.
+
+Then let Cloud Run read them. First get your project **number** (different from the ID):
+
+```powershell
+gcloud projects describe project-f5d94db9-14e8-4d48-b7e --format="value(projectNumber)"
+```
+
+Then (replace `NUMBER` with what it printed):
+
+```powershell
+gcloud projects add-iam-policy-binding project-f5d94db9-14e8-4d48-b7e --member="serviceAccount:NUMBER-compute@developer.gserviceaccount.com" --role="roles/secretmanager.secretAccessor"
+```
+
+---
+
+## 1. Deploy the API to Cloud Run
+
+```powershell
+gcloud run deploy finsight-api --source . --region asia-south1 --allow-unauthenticated --memory 2Gi --cpu 1 --timeout 300 --min-instances 0 --max-instances 2 --set-env-vars "LLM_MODEL=gemini-3.1-flash-lite,LANGSMITH_TRACING=false" --set-secrets "DATABASE_URL=DATABASE_URL:latest,GOOGLE_API_KEY=GOOGLE_API_KEY:latest,GROQ_API_KEY=GROQ_API_KEY:latest"
+```
+
+What the options mean:
+
+| Option | Why |
+|---|---|
+| `--source .` | Upload this folder; Google builds the `Dockerfile` for you (no Docker needed on your laptop) |
+| `--allow-unauthenticated` | Anyone can call the API (the website runs in people's browsers) |
+| `--memory 2Gi --cpu 1` | Enough for the two AI models |
+| `--timeout 300` | A slow comparison question may take up to a minute; 5 minutes is the limit |
+| `--min-instances 0` | **No server runs when nobody uses it**, so idle time costs nothing. The first visit after a quiet period takes a few extra seconds (a "cold start") |
+| `--max-instances 2` | At most 2 servers ever, so a traffic spike can't run up a big bill |
+| `--set-secrets` | Gives the app the 3 keys from Secret Manager as environment variables |
+
+The first time, it asks:
+- **"Deploying from source requires an Artifact Registry Docker repository… create?"** → `Y`
+
+What gets uploaded is decided by `.gcloudignore`: the code, `Dockerfile`, `pyproject.toml`, `uv.lock`,
+`README.md` and the 5 filing PDFs the API serves at `/filings`. **Never** `.env`, the frontend or other data.
+
+The build takes a few minutes. At the end it prints the **Service URL**, e.g.
+`https://finsight-api-xxxxxxxxxx.asia-south1.run.app`. Check it:
+
+```powershell
+curl.exe https://finsight-api-xxxxxxxxxx.asia-south1.run.app/health
+```
+
+It should print `{"status":"ok"}`.
+
+**To update the API later:** run the same `gcloud run deploy` command again, then clean up old images (step 4).
+
+---
+
+## 2. Website on Vercel
+
+1. Make sure your latest code is pushed to GitHub (`git push`).
+2. On https://vercel.com: **Add New → Project → Import** your `finsight` repository.
+3. In the import screen:
+   - **Root Directory**: `frontend`
+   - **Framework Preset**: Next.js (detected automatically)
+   - **Environment Variables**: `NEXT_PUBLIC_API_URL` = the Service URL from step 1 (no `/` at the end)
+4. Click **Deploy**. Vercel shows the site's address, e.g. `https://finsight-abc.vercel.app`.
+
+`NEXT_PUBLIC_API_URL` is built into the page when Vercel builds it. If you change it later:
+**Deployments → ⋯ → Redeploy**.
+
+---
+
+## 3. Allow the website to call the API (CORS)
+
+```powershell
+gcloud run services update finsight-api --region asia-south1 --update-env-vars "^|^ALLOWED_ORIGINS=https://finsight-abc.vercel.app,http://localhost:3000"
+```
+
+(Use your real Vercel address. The `^|^` at the start tells gcloud that the comma inside the value is part of
+the value, not a separator.)
+
+Open the Vercel address and ask a question. If the page says it can't reach the API, open the browser
+console (F12): a **CORS** error means `ALLOWED_ORIGINS` doesn't exactly match the site's address (`https://`,
+no `/` at the end).
+
+---
+
+## 4. Delete old images
+
+Every `gcloud run deploy --source .` builds a new image (~1 GB) and keeps the old ones in Artifact Registry
+(in a repository called `cloud-run-source-deploy`). Storage above the free 0.5 GB is charged, so keep only
+the newest ones.
+
+### Option A: automatic clean-up (set once, after the first deploy)
+
+Save this as `cleanup-policy.json` (anywhere outside the project, e.g. your Downloads folder):
+
+```json
+[
+  {
+    "name": "keep-newest-2",
+    "action": {"type": "Keep"},
+    "mostRecentVersions": {"keepCount": 2}
+  },
+  {
+    "name": "delete-older-than-1-day",
+    "action": {"type": "Delete"},
+    "condition": {"tagState": "any", "olderThan": "1d"}
+  }
+]
+```
+
+Then (from the folder where you saved it):
+
+```powershell
+gcloud artifacts repositories set-cleanup-policies cloud-run-source-deploy --location asia-south1 --policy cleanup-policy.json --no-dry-run
+```
+
+Google then deletes everything except the 2 newest images by itself. It runs about once a day, so it isn't
+instant. "Keep" always wins over "Delete", so the image Cloud Run is using is never removed.
+
+### Option B: by hand
+
+List the images, newest first:
+
+```powershell
+gcloud artifacts docker images list asia-south1-docker.pkg.dev/project-f5d94db9-14e8-4d48-b7e/cloud-run-source-deploy/finsight-api --sort-by="~UPDATE_TIME" --format="table(version,updateTime)"
+```
+
+**Keep the first one** (the newest, which Cloud Run is running). Delete each older one using its `sha256:…` version:
+
+```powershell
+gcloud artifacts docker images delete "asia-south1-docker.pkg.dev/project-f5d94db9-14e8-4d48-b7e/cloud-run-source-deploy/finsight-api@sha256:PASTE_VERSION_HERE" --delete-tags --quiet
+```
+
+Deleting an image can't be undone, so double-check you aren't deleting the newest one.
+
+---
+
+## Settings reference
+
+| Setting | Where | Example |
+|---|---|---|
+| `DATABASE_URL`, `GOOGLE_API_KEY`, `GROQ_API_KEY` | Secret Manager (step 0.3) | — |
+| `LLM_MODEL` | Cloud Run env var (step 1) | `gemini-3.1-flash-lite` |
+| `LANGSMITH_TRACING` | Cloud Run env var (step 1) | `false` |
+| `ALLOWED_ORIGINS` | Cloud Run env var (step 3) | `https://finsight-abc.vercel.app,http://localhost:3000` |
+| `PORT` | Set by Cloud Run itself (8080); don't set it | — |
+| `NEXT_PUBLIC_API_URL` | Vercel (and `frontend/.env.local` locally) | `https://finsight-api-xxxxxxxxxx.asia-south1.run.app` |
+
+`deploy/huggingface/README.md` was for the Hugging Face plan, which we dropped. Cloud Run doesn't use it, so it
+can be removed later.

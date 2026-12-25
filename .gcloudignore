@@ -1,0 +1,22 @@
+# Files NOT uploaded by "gcloud run deploy --source ." (same rules as .dockerignore).
+# Without this file, gcloud would use .gitignore, which hides ALL the PDFs, and the Docker build would fail.
+.gcloudignore
+.env
+.venv/
+.git/
+__pycache__/
+eval/results*
+frontend/
+# Everything in data/ except the data/raw folder itself, then everything inside data/raw
+# (a folder that's left out completely can't have files brought back)
+data/*
+!data/raw/
+data/raw/*
+**/*.pdf
+
+# Exception: the 5 filings the API serves at /filings/<name> (see .dockerignore)
+!data/raw/tcs_q1fy27_press_inr.pdf
+!data/raw/tcs_q2fy27_press_inr.pdf
+!data/raw/infy_q1fy27_press_inr.pdf
+!data/raw/wipro_q1fy27_press.pdf
+!data/raw/hcltech_q1fy27_investor_release.pdf

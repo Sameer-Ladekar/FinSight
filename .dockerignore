@@ -1,8 +1,23 @@
 # These files and folders never go into the Docker image (secrets, local junk, big data).
+# The LAST line that matches a file wins, so the "!" lines at the bottom bring back a few files.
 .env
 .venv
 .git
-data/
 __pycache__/
-*.pdf
 eval/results*
+frontend/
+# Leave out everything in data/ except the data/raw folder itself, then everything inside data/raw.
+# (A folder that's left out completely can't have files brought back, so data/raw stays, but empty.)
+data/*
+!data/raw/
+data/raw/*
+**/*.pdf
+
+# Exception: the 5 filings whose official address is NOT a direct PDF link.
+# The API serves these at /filings/<name> so citation links can open them at a page (see filing_url in api.py).
+# The other 5 link straight to the company's own PDF, so they stay out.
+!data/raw/tcs_q1fy27_press_inr.pdf
+!data/raw/tcs_q2fy27_press_inr.pdf
+!data/raw/infy_q1fy27_press_inr.pdf
+!data/raw/wipro_q1fy27_press.pdf
+!data/raw/hcltech_q1fy27_investor_release.pdf

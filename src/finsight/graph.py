@@ -391,7 +391,16 @@ def refuse(state):
 def build_graph():
     # agents.py uses helpers from this file, so we import it here (inside the function),
     # after this file has finished loading. Importing it at the top would be a circle.
-    from finsight.agents import critic, next_after_critic, planner, researcher, route_question, send_researchers, writer
+    from finsight.agents import (
+        critic,
+        next_after_critic,
+        planner,
+        researcher,
+        route_question,
+        send_researchers,
+        small_talk,
+        writer,
+    )
 
     graph = StateGraph(State)
 
@@ -410,10 +419,16 @@ def build_graph():
     graph.add_node("verify_writer", verify)   # the same number check, for the writer's answer
 
     graph.add_node("refuse", refuse)
+    graph.add_node("small_talk", small_talk)   # greetings and off-topic questions: a fixed friendly answer
 
     graph.add_edge(START, "find_company")
     # The router: plain code decides which path the question takes.
-    graph.add_conditional_edges("find_company", route_question, {"single": "retrieve", "multi": "planner"})
+    graph.add_conditional_edges(
+        "find_company",
+        route_question,
+        {"single": "retrieve", "multi": "planner", "small_talk": "small_talk"},
+    )
+    graph.add_edge("small_talk", END)
 
     # Single-agent path
     graph.add_edge("retrieve", "generate")

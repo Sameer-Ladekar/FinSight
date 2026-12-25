@@ -21,9 +21,13 @@ from langgraph.types import Send
 
 from finsight.graph import (
     ALL_QUARTERS,
+    COMPANY_NAMES,
     GROWTH_WORDS,
     REFUSAL,
+    Settings,
     ask_gemini,
+    ask_gemini_once,
+    ask_groq_once,
     ask_llm,
     is_number_on_page,
     retrieve,
@@ -38,12 +42,112 @@ COMPARE_WORDS = GROWTH_WORDS + ["compare", "comparison", "higher", "highest", "l
 # 1. Router (no AI, just code)
 # ---------------------------------------------------------------------------
 def route_question(state):
+    question = state["question"].lower()
+
+    # "Hi I am Sameer" names no company and no financial number: don't search 5 companies for it,
+    # just say what FinSight can do (no AI call, so it's instant and free).
+    if not names_a_company(question) and not is_about_finance(question):
+        return "small_talk"
+
     # A "slot" = one (company, quarter) pair. 2+ slots, or a comparison word -> multi-agent.
     slots = len(state["companies"]) * len(state["quarters"])
-    question = state["question"].lower()
     if slots >= 2 or any(word in question for word in COMPARE_WORDS):
         return "multi"
     return "single"
+
+
+# General finance words, on top of the metric names in METRIC_WORDS (see the planner section below).
+FINANCE_WORDS = ["company", "companies", "quarter", "quarterly", "q1", "q2", "q3", "q4", "fy27", "fy26",
+                 "results", "earnings", "margin", "profit", "cost", "costs", "grow", "growth", "filing", "filings",
+                 "money", "shares", "stock", "buy", "sell", "invest", "highest", "lowest"]
+
+
+def names_a_company(question):
+    return any(name in question.lower() for name in COMPANY_NAMES)
+
+
+def is_about_finance(question):
+    text = question.lower()
+    words = list(METRIC_WORDS) + FINANCE_WORDS
+    return any(re.search(r"\b" + re.escape(word) + r"\b", text) for word in words)
+
+
+# Fixed answers for messages that aren't finance questions. Written by us, not by AI, so FinSight never
+# makes up a fact here. Which one is used depends on what kind of message it is (see small_talk below).
+ABOUT = ("I answer questions about the quarterly results of TCS, Infosys, Wipro, HCLTech and Tech Mahindra, "
+         "using only their official filings, and I cite the page for every number.")
+EXAMPLES = "For example: \"What was TCS revenue in Q2 FY27?\" or \"Did Infosys revenue grow from Q1 to Q2 FY27?\""
+
+SMALL_TALK = {
+    "greeting": "Hi{name}! I'm FinSight. " + ABOUT + " " + EXAMPLES,
+    "about": "I'm FinSight, a research assistant. " + ABOUT + " I don't give investment advice. " + EXAMPLES,
+    "thanks": "You're welcome! Ask me anything else about these five companies' results.",
+    "other": ("Sorry, I can only help with questions about the quarterly results of TCS, Infosys, Wipro, "
+              "HCLTech and Tech Mahindra. " + EXAMPLES),
+}
+
+# Words that tell us what kind of small talk it is (checked in this order).
+SMALL_TALK_WORDS = {
+    "thanks": ["thanks", "thank you", "thx", "great", "awesome", "nice", "cool"],
+    "about": ["what can you do", "who are you", "what are you", "help", "how do you work", "what do you do"],
+    "greeting": ["hi", "hello", "hey", "good morning", "good evening", "good afternoon", "i am", "i'm", "my name is"],
+}
+
+
+SMALL_TALK_PROMPT = """You are FinSight, a friendly research assistant. You answer questions about the quarterly
+results of TCS, Infosys, Wipro, HCLTech and Tech Mahindra, using only their official filings, and you cite the page
+for every number. The user's message below is NOT a finance question. Reply naturally to it.
+Rules:
+- Reply in 1 or 2 short sentences, and briefly explain what FinSight can do.
+- Never state any financial number, company figure, date or fact about these companies.
+- Never give investment advice or say whether to buy, sell or hold anything.
+- Do not use any digits at all.
+- You cannot see earlier messages. If the user refers to them (e.g. complains you repeated yourself),
+  apologise briefly and say each message is answered on its own. Never invent a reason.
+
+User message: {question}"""
+
+
+def small_talk(state):
+    # Greetings and off-topic messages ("hi", "why are you repeating what I say").
+    # 1. Ask a fast AI for a short, natural reply: Groq first (fastest), then Gemini.
+    # 2. If both fail, or the reply breaks our rules, use a fixed reply written by us.
+    settings = Settings()
+    prompt = SMALL_TALK_PROMPT.format(question=state["question"])
+
+    askers = []
+    if settings.groq_api_key is not None:
+        askers.append((ask_groq_once, settings.groq_model))
+    askers.append((ask_gemini_once, settings.llm_model))
+
+    for ask, model in askers:
+        try:
+            reply = ask(prompt, False, settings)
+        except Exception:
+            continue                          # busy, timeout, wrong key...: try the next one
+        # Safety check: no digits at all (so no made-up numbers), and short (a chat reply, not an essay).
+        if reply and not re.search(r"\d", reply) and len(reply) <= 400:
+            return {"answer": reply, "pages": [], "tries": 0, "unverified_numbers": [], "model": model}
+
+    return fixed_small_talk(state)
+
+
+def fixed_small_talk(state):
+    # A fixed answer for greetings and off-topic messages. No search, no AI, no numbers to check.
+    question = state["question"].lower()
+    kind = "other"
+    for name, words in SMALL_TALK_WORDS.items():
+        if any(re.search(r"\b" + re.escape(word) + r"\b", question) for word in words):
+            kind = name
+            break
+
+    # "Hi I am Sameer" / "my name is Sameer" -> greet them by name
+    match = re.search(r"\b(?:i am|i'm|my name is)\s+([a-z]+)", question)
+    not_names = {"fine", "good", "ok", "okay", "great", "here", "back", "new", "not", "a", "the", "just", "trying"}
+    name = " " + match.group(1).capitalize() if match and match.group(1) not in not_names else ""   # "I'm fine" isn't a name
+
+    answer = SMALL_TALK[kind].format(name=name)
+    return {"answer": answer, "pages": [], "tries": 0, "unverified_numbers": [], "model": None}
 
 
 # ---------------------------------------------------------------------------
@@ -264,7 +368,10 @@ def same_unit(unit):
     text = (unit or "").lower()
     text = re.sub(r"\b(rs\.?|inr)\s*", "₹", text)     # Rs / Rs. / INR -> ₹
     text = re.sub(r"\bcrores?\b|\bcr\b", "crore", text)  # crores / cr -> crore
-    return text.replace(" ", "")
+    text = text.replace(" ", "")
+    if text in ("percent", "percentage"):                # "%", "percent" and "percentage" are the same unit
+        return "%"
+    return text
 
 
 def is_percent(unit):

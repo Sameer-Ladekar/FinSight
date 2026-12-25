@@ -9,24 +9,84 @@ import time
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from finsight.agents import route_question
-from finsight.graph import build_graph
+from finsight.agents import format_value, route_question
+from finsight.config import Settings
+from finsight.graph import REFUSAL, build_graph, find_citations
+from finsight.ingest import FILES, RAW_DIR
 
 app = FastAPI(title="FinSight")
 
-# Let the Next.js page (which will run on localhost:3000) call this API from the browser.
+# Let the Next.js website call this API from the browser. Which websites are allowed comes from
+# the ALLOWED_ORIGINS setting: "a,b" -> ["a", "b"] (spaces and a trailing "/" are removed, since browsers send neither).
+ALLOWED_ORIGINS = [origin.strip().rstrip("/") for origin in Settings().allowed_origins.split(",") if origin.strip()]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000"],
+    allow_origins=ALLOWED_ORIGINS,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
 # Build the graph once when the server starts, not on every question.
 graph = build_graph()
+
+
+# ---------------------------------------------------------------------------
+# Links to the filings
+# ---------------------------------------------------------------------------
+# (ticker, quarter) -> the PDF file name and the official web address, from ingest.py's FILES list.
+FILINGS = {(ticker, quarter): (file_name, source_url) for file_name, ticker, quarter, source_url in FILES}
+
+
+def filing_url(ticker, quarter, page):
+    # A link that opens the filing at the right page. "#page=7" tells the browser's PDF viewer which page to show.
+    #   - if the official address is the PDF itself, link straight to the company's website
+    #   - otherwise (it's only an "investor relations" page), link to our own copy of that PDF (see /filings below)
+    file_name, source_url = FILINGS.get((ticker, quarter), (None, None))
+    if source_url and source_url.lower().endswith(".pdf"):
+        return f"{source_url}#page={page}"
+    if file_name:
+        return f"/filings/{file_name}#page={page}"   # relative: the website puts the API address in front
+    return None
+
+
+def extra_fields(state):
+    # The parts of the response the website needs besides the answer itself.
+
+    # Only the pages the answer really CITES (not every page we searched), each once, in order.
+    citations = []
+    if REFUSAL not in state.get("answer", ""):
+        for ticker, quarter, page in dict.fromkeys(find_citations(state["answer"])):
+            citations.append({"ticker": ticker, "quarter": quarter, "page": page,
+                              "url": filing_url(ticker, quarter, page)})
+
+    # Comparison questions (multi-agent path): one row per company and quarter, found or not.
+    facts = None
+    if state.get("facts"):
+        facts = []
+        for f in state["facts"]:
+            found = f["verified"]
+            facts.append({
+                "ticker": f["ticker"],
+                "quarter": f["quarter"],
+                "metric": f["metric"],
+                "value": format_value(f["value"], f["unit"]) if found else None,   # e.g. "₹73,188 crore"
+                "page": f["page"] if found else None,
+                "url": filing_url(f["ticker"], f["quarter"], f["page"]) if found else None,
+            })
+    return {"citations": citations, "facts": facts}
+
+
+@app.get("/filings/{file_name}")
+def filing(file_name: str):
+    # Our copy of an official filing PDF, so a link can open it at a page.
+    # Only file names from the FILES list are allowed, so nobody can ask for other files on the server.
+    if file_name not in {name for name, *_ in FILES} or not (RAW_DIR / file_name).exists():
+        raise HTTPException(status_code=404, detail="Filing not found.")
+    # "inline" = show it in the browser instead of downloading it
+    return FileResponse(RAW_DIR / file_name, media_type="application/pdf", content_disposition_type="inline")
 
 # A friendly message for each step of the graph, shown on the website while that step runs.
 STEP_MESSAGES = {
@@ -51,7 +111,10 @@ def next_steps(node, state, announced):
     # Returns the messages to show after `node` finished: a list of (next_node, message).
     if node == "find_company":
         # The router decides the path, so ask it which way this question goes.
-        next_node = "planner" if route_question(state) == "multi" else "retrieve"
+        path = route_question(state)
+        if path == "small_talk":
+            return []                     # a fixed answer comes straight away: nothing to announce
+        next_node = "planner" if path == "multi" else "retrieve"
         return [(next_node, STEP_MESSAGES[next_node])]
     if node == "planner":
         return [("researcher", STEP_MESSAGES["researcher"].format(**task)) for task in state["tasks"]]
@@ -85,6 +148,8 @@ class AskResponse(BaseModel):
     tries: int
     model: str | None = None   # which AI wrote the answer (Gemini, or Groq when Gemini was busy)
     seconds: float
+    citations: list[dict] = []         # only the pages the answer cites, each with a link to that page
+    facts: list[dict] | None = None    # comparison questions only: the table of numbers the agents found
 
 
 @app.post("/ask", response_model=AskResponse)
@@ -105,6 +170,7 @@ def ask(request: AskRequest):
         "tries": result["tries"],
         "model": result.get("model"),
         "seconds": round(seconds, 2),
+        **extra_fields(result),          # citations + facts
     }
 
 
@@ -147,6 +213,7 @@ def ask_stream(request: AskRequest):
                 "tries": state["tries"],
                 "model": state.get("model"),
                 "seconds": round(time.perf_counter() - start, 2),
+                **extra_fields(state),       # citations + facts
             })
         except Exception:
             # Something went wrong (e.g. Gemini was down). Send a short, safe message, never the details.

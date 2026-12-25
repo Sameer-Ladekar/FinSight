@@ -27,4 +27,9 @@ class Settings(BaseSettings):
 
     # Groq = the backup AI, used only when Gemini is busy. Optional: with no key, we just keep retrying Gemini.
     groq_api_key: SecretStr | None = None
-    groq_model: str = "openai/gpt-oss-120b"   # fallback if unavailable: "llama-3.3-70b-versatile"
+    groq_model: str = "openai/gpt-oss-120b"   # a smaller option on Groq: "openai/gpt-oss-20b"
+
+    # Which websites may call this API from the browser (CORS), separated by commas.
+    # Locally that's the Next.js dev server; on Cloud Run, add the Vercel address, e.g.
+    #   ALLOWED_ORIGINS=https://finsight.vercel.app,http://localhost:3000
+    allowed_origins: str = "http://localhost:3000"

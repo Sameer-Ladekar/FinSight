@@ -1,12 +1,11 @@
 "use client"; // this page reacts to typing and clicks, so it runs in the browser
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
-import AnswerText from "@/components/AnswerText";
-import Steps, { type Step } from "@/components/Steps";
-
-// Where our FastAPI backend runs. Set in frontend/.env.local (NEXT_PUBLIC_ = allowed in the browser).
-const API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+import Sidebar from "@/components/Sidebar";
+import TurnView from "@/components/Turn";
+import { loadChats, saveChats } from "@/lib/chats";
+import { API, newId, type Chat, type Result, type Turn } from "@/lib/types";
 
 const EXAMPLES = [
   "What was TCS revenue in Q2 FY27?",
@@ -14,52 +13,88 @@ const EXAMPLES = [
   "Which company had the highest revenue in Q2 FY27?",
 ];
 
-// The final "answer" event from /ask/stream (the same fields as /ask)
-type Result = {
-  question: string;
-  companies: string[];
-  answer: string;
-  pages: string[];   // e.g. ["TCS Q2 FY27 p1", "TCS Q2 FY27 p9"]
-  tries: number;
-  model: string | null;
-  seconds: number;
-};
-
 export default function Home() {
+  const [chats, setChats] = useState<Chat[]>([]);
+  const [activeId, setActiveId] = useState<string | null>(null); // null = a new, empty chat
   const [question, setQuestion] = useState("");
-  const [steps, setSteps] = useState<Step[]>([]);
-  const [result, setResult] = useState<Result | null>(null);
-  const [error, setError] = useState("");
-  const [loading, setLoading] = useState(false);
+  const [busy, setBusy] = useState(false);              // a question is running right now
+  const [loaded, setLoaded] = useState(false);          // have we read the saved chats yet?
+  const [sidebarOpen, setSidebarOpen] = useState(false); // phones only: is the sidebar showing?
+  const bottomRef = useRef<HTMLDivElement>(null);
+
+  // 1. When the page opens, read the saved chats from the browser.
+  //    (localStorage only exists in the browser, so this must wait until the page is running there.)
+  useEffect(() => {
+    setChats(loadChats()); // eslint-disable-line react-hooks/set-state-in-effect -- reading saved data once is fine
+    setLoaded(true);
+  }, []);
+
+  // 2. Whenever the chats change, save them again.
+  useEffect(() => {
+    if (loaded) saveChats(chats);
+  }, [chats, loaded]);
+
+  const activeChat = chats.find((chat) => chat.id === activeId) ?? null;
+
+  // 3. Scroll down to the newest message whenever the open chat changes.
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [activeChat]);
+
+  // Change one turn of one chat. `change` gets the old turn and returns the new one.
+  function updateTurn(chatId: string, turnId: string, change: (turn: Turn) => Turn) {
+    setChats((old) =>
+      old.map((chat) =>
+        chat.id !== chatId
+          ? chat
+          : { ...chat, updatedAt: Date.now(), turns: chat.turns.map((t) => (t.id === turnId ? change(t) : t)) },
+      ),
+    );
+  }
 
   // Called once for every event the API sends. `data` is the parsed JSON; its shape depends on the event.
-  function handleEvent(event: string, data: { node: string; message: string } & Result) {
+  function handleEvent(chatId: string, turnId: string, event: string, data: { node: string; message: string } & Result) {
     if (event === "step") {
-      setSteps((old) => {
+      updateTurn(chatId, turnId, (turn) => {
         // A step of a NEW kind means everything before it has finished.
         // (Several "researcher" steps run at the same time, so they stay open together.)
-        const last = old[old.length - 1];
-        const updated = last && last.node !== data.node ? old.map((s) => ({ ...s, done: true })) : old;
-        return [...updated, { node: data.node, message: data.message, done: false }];
+        const last = turn.steps[turn.steps.length - 1];
+        const steps = last && last.node !== data.node ? turn.steps.map((s) => ({ ...s, done: true })) : turn.steps;
+        return { ...turn, steps: [...steps, { node: data.node, message: data.message, done: false }] };
       });
     } else if (event === "answer") {
-      setSteps((old) => old.map((s) => ({ ...s, done: true })));
-      setResult(data);
+      updateTurn(chatId, turnId, (turn) => ({ ...turn, steps: turn.steps.map((s) => ({ ...s, done: true })), result: data }));
     } else if (event === "error") {
-      setError(data.message);
+      updateTurn(chatId, turnId, (turn) => ({ ...turn, error: data.message }));
     }
   }
 
   async function ask(text: string) {
     const q = text.trim();
-    if (!q || loading) return;
+    if (!q || busy) return;
 
-    // Start fresh for the new question
-    setQuestion(q);
-    setSteps([]);
-    setResult(null);
-    setError("");
-    setLoading(true);
+    // Use the open chat, or start a new one titled with the question.
+    const chatId = activeId ?? newId();
+    const turnId = newId();
+    const turn: Turn = { id: turnId, question: q, steps: [], result: null, error: "", loading: true };
+    setChats((old) =>
+      activeId
+        ? old.map((chat) => (chat.id === chatId ? { ...chat, updatedAt: Date.now(), turns: [...chat.turns, turn] } : chat))
+        : [...old, { id: chatId, title: q.length > 50 ? q.slice(0, 50) + "..." : q, updatedAt: Date.now(), turns: [turn] }],
+    );
+    setActiveId(chatId);
+    setQuestion("");
+    setBusy(true);
+
+    const fail = (message: string) => updateTurn(chatId, turnId, (t) => ({ ...t, error: message }));
+
+    // Without the API address we can't ask anything: say so clearly instead of failing mysteriously.
+    if (!API) {
+      fail("The API address isn't set. Add NEXT_PUBLIC_API_URL (see DEPLOY.md) and rebuild the site.");
+      updateTurn(chatId, turnId, (t) => ({ ...t, loading: false }));
+      setBusy(false);
+      return;
+    }
 
     try {
       // EventSource can only do GET, and our endpoint needs a POST with the question,
@@ -73,11 +108,11 @@ export default function Home() {
       // 422 = FastAPI rejected the request, e.g. the question is too short (min 5) or too long (max 300)
       if (response.status === 422) {
         const body = await response.json();
-        setError("Please check your question: " + (body.detail?.[0]?.msg ?? "it isn't valid."));
+        fail("Please check your question: " + (body.detail?.[0]?.msg ?? "it isn't valid."));
         return;
       }
       if (!response.ok || !response.body) {
-        setError(`Something went wrong (error ${response.status}). Please try again.`);
+        fail(`Something went wrong (error ${response.status}). Please try again.`);
         return;
       }
 
@@ -104,98 +139,120 @@ export default function Home() {
             if (line.startsWith("event:")) event = line.slice(6).trim();
             if (line.startsWith("data:")) data += line.slice(5).trim();
           }
-          if (data) handleEvent(event, JSON.parse(data));
+          if (data) handleEvent(chatId, turnId, event, JSON.parse(data));
         }
       }
     } catch {
-      setError(`Can't reach the FinSight API at ${API}. Is it running?`);
+      fail(`Can't reach the FinSight API at ${API}. Is it running?`);
     } finally {
-      setLoading(false);
+      updateTurn(chatId, turnId, (t) => ({ ...t, loading: false }));
+      setBusy(false);
     }
   }
 
-  // Each page once, in order: "TCS Q2 FY27 p1" -> "TCS Q2 FY27, page 1"
-  const sources = result ? [...new Set(result.pages)].map((p) => p.replace(/ p(\d+)$/, ", page $1")) : [];
+  function newChat() {
+    setActiveId(null);
+    setSidebarOpen(false);
+  }
+
+  function openChat(id: string) {
+    setActiveId(id);
+    setSidebarOpen(false);
+  }
+
+  function deleteChat(id: string) {
+    const chat = chats.find((c) => c.id === id);
+    if (!window.confirm(`Delete the chat "${chat?.title}"? This can't be undone.`)) return;
+    setChats((old) => old.filter((c) => c.id !== id));
+    if (id === activeId) setActiveId(null);
+  }
+
+  const sidebar = (
+    <Sidebar chats={chats} activeId={activeId} onNew={newChat} onOpen={openChat} onDelete={deleteChat} />
+  );
 
   return (
-    <main className="mx-auto w-full max-w-2xl px-4 py-10 sm:py-16">
-      {/* Title */}
-      <h1 className="text-3xl font-semibold tracking-tight text-zinc-900">FinSight</h1>
-      <p className="mt-2 text-sm text-zinc-600">
-        Cited answers from official filings of TCS, Infosys, Wipro, HCLTech and Tech Mahindra. Research only,
-        not investment advice.
-      </p>
+    <div className="flex h-dvh w-full">
+      {/* Sidebar on computers: always visible on the left */}
+      <aside className="hidden w-64 shrink-0 border-r border-zinc-200 bg-zinc-50 md:block">{sidebar}</aside>
 
-      {/* Question box. A <form> means pressing Enter also asks. */}
-      <form
-        className="mt-6 flex gap-2"
-        onSubmit={(e) => {
-          e.preventDefault(); // stop the browser from reloading the page
-          ask(question);
-        }}
-      >
-        <input
-          value={question}
-          onChange={(e) => setQuestion(e.target.value)}
-          placeholder="Ask about revenue, profit, margins..."
-          className="min-w-0 flex-1 rounded-lg border border-zinc-300 bg-white px-3 py-2 text-zinc-900 outline-none focus:border-zinc-500"
-        />
-        <button
-          type="submit"
-          disabled={loading}
-          className="rounded-lg bg-zinc-900 px-4 py-2 font-medium text-white hover:bg-zinc-700 disabled:opacity-50"
-        >
-          {loading ? "Asking..." : "Ask"}
-        </button>
-      </form>
-
-      {/* Example questions: one click asks them */}
-      <div className="mt-3 flex flex-wrap gap-2">
-        {EXAMPLES.map((example) => (
-          <button
-            key={example}
-            onClick={() => ask(example)}
-            disabled={loading}
-            className="rounded-full border border-zinc-200 bg-zinc-50 px-3 py-1 text-xs text-zinc-700 hover:bg-zinc-100 disabled:opacity-50"
-          >
-            {example}
-          </button>
-        ))}
-      </div>
-
-      {/* Progress steps */}
-      {steps.length > 0 && (
-        <div className="mt-8">
-          <Steps steps={steps} />
+      {/* Sidebar on phones: slides over the page when the ☰ button is pressed */}
+      {sidebarOpen && (
+        <div className="fixed inset-0 z-20 md:hidden">
+          <div className="absolute inset-0 bg-black/30" onClick={() => setSidebarOpen(false)} />
+          <aside className="absolute inset-y-0 left-0 w-72 bg-zinc-50 shadow-xl">{sidebar}</aside>
         </div>
       )}
 
-      {/* A friendly error message */}
-      {error && (
-        <div className="mt-6 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div>
-      )}
+      {/* The chat itself */}
+      <main className="flex min-w-0 flex-1 flex-col">
+        {/* Top bar on phones: the menu button */}
+        <div className="flex items-center gap-2 border-b border-zinc-200 px-3 py-2 md:hidden">
+          <button onClick={() => setSidebarOpen(true)} aria-label="Open chat history" className="rounded px-2 py-1 text-lg">
+            ☰
+          </button>
+          <span className="font-semibold text-zinc-900">FinSight</span>
+        </div>
 
-      {/* The answer */}
-      {result && (
-        <section className="mt-6 rounded-xl border border-zinc-200 bg-white p-5 shadow-sm">
-          <AnswerText text={result.answer} />
+        {/* Messages (this part scrolls) */}
+        <div className="flex-1 overflow-y-auto">
+          <div className="mx-auto w-full max-w-2xl space-y-8 px-4 py-8">
+            {activeChat ? (
+              activeChat.turns.map((turn) => <TurnView key={turn.id} turn={turn} />)
+            ) : (
+              // A new chat: the welcome screen
+              <div className="pt-10 sm:pt-20">
+                <h1 className="text-3xl font-semibold tracking-tight text-zinc-900">FinSight</h1>
+                <p className="mt-2 text-sm text-zinc-600">
+                  Cited answers from official filings of TCS, Infosys, Wipro, HCLTech and Tech Mahindra. Research only,
+                  not investment advice.
+                </p>
+                <div className="mt-6 flex flex-wrap gap-2">
+                  {EXAMPLES.map((example) => (
+                    <button
+                      key={example}
+                      onClick={() => ask(example)}
+                      disabled={busy}
+                      className="rounded-full border border-zinc-200 bg-white px-3 py-1 text-xs text-zinc-700 hover:bg-zinc-100 disabled:opacity-50"
+                    >
+                      {example}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+            <div ref={bottomRef} />
+          </div>
+        </div>
 
-          {sources.length > 0 && (
-            <div className="mt-4">
-              <h2 className="text-xs font-semibold uppercase tracking-wide text-zinc-500">Sources</h2>
-              <ul className="mt-1 list-inside list-disc text-sm text-zinc-700">
-                {sources.map((source) => (
-                  <li key={source}>{source}</li>
-                ))}
-              </ul>
-            </div>
-          )}
-
-          <p className="mt-4 text-xs text-zinc-500">
-            Answered in {result.seconds.toFixed(1)} s{result.model ? ` by ${result.model}` : ""}
+        {/* Question box at the bottom. A <form> means pressing Enter also asks. */}
+        <div className="border-t border-zinc-200 bg-white">
+          <form
+            className="mx-auto flex w-full max-w-2xl gap-2 px-4 py-3"
+            onSubmit={(e) => {
+              e.preventDefault(); // stop the browser from reloading the page
+              ask(question);
+            }}
+          >
+            <input
+              value={question}
+              onChange={(e) => setQuestion(e.target.value)}
+              placeholder="Ask about revenue, profit, margins..."
+              className="min-w-0 flex-1 rounded-lg border border-zinc-300 bg-white px-3 py-2 text-zinc-900 outline-none focus:border-zinc-500"
+            />
+            <button
+              type="submit"
+              disabled={busy}
+              className="rounded-lg bg-zinc-900 px-4 py-2 font-medium text-white hover:bg-zinc-700 disabled:opacity-50"
+            >
+              {busy ? "Asking..." : "Ask"}
+            </button>
+          </form>
+          <p className="pb-2 text-center text-[11px] text-zinc-400">
+            Each question is answered on its own from the filings. Research only, not investment advice.
           </p>
-        </section>
-      )}
-    </main>
+        </div>
+      </main>
+    </div>
   );
 }
