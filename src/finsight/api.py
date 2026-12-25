@@ -10,7 +10,7 @@ import queue
 import threading
 import time
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
@@ -20,7 +20,7 @@ from finsight.config import Settings, parse_origins
 from finsight.graph import REFUSAL, build_graph, find_citations
 from finsight.ingest import FILES, RAW_DIR
 from finsight.links import filing_url
-from finsight import mcp_server, users
+from finsight import mcp_server, ratelimit, users
 
 @contextlib.asynccontextmanager
 async def lifespan(app):
@@ -144,6 +144,26 @@ def next_steps(node, state, announced):
 
 
 
+# ---------------------------------------------------------------------------
+# Rate limit for questions (see ratelimit.py)
+# ---------------------------------------------------------------------------
+def limit_questions(http: Request, user=Depends(users.optional_user)):
+    # A "dependency": FastAPI runs this BEFORE the endpoint. If the person asked too often, we stop
+    # here with 429 ("Too Many Requests") and the AI is never called. Returns the user (or None).
+    if user:
+        wait = ratelimit.question_wait_time(email=user["email"])
+    else:
+        ip = ratelimit.client_ip(http.headers, http.client.host if http.client else None)
+        wait = ratelimit.question_wait_time(ip=ip)
+    if wait:
+        raise HTTPException(
+            status_code=429,
+            detail=ratelimit.too_many_message(wait),
+            headers={"Retry-After": str(wait)},   # the standard header that says how many seconds to wait
+        )
+    return user
+
+
 # What the request body must look like: {"question": "..."}
 class AskRequest(BaseModel):
     question: str=Field(min_length=5,max_length=300)
@@ -164,7 +184,7 @@ class AskResponse(BaseModel):
 
 
 @app.post("/ask", response_model=AskResponse)
-def ask(request: AskRequest):
+def ask(request: AskRequest, user=Depends(limit_questions)):
     question = request.question.strip()
     if not question:
         raise HTTPException(status_code=400, detail="Question is empty.")
@@ -192,7 +212,7 @@ def sse(event, data):
 
 
 @app.post("/ask/stream")
-def ask_stream(request: AskRequest, user=Depends(users.optional_user)):
+def ask_stream(request: AskRequest, user=Depends(limit_questions)):
     # Like /ask, but sends a message after EACH step, so the website can show progress
     # ("Searching the filings...") instead of a blank screen while it waits.
     # Works for everyone. If the user is logged in (user is not None) and sends a chat_id, we also save
@@ -322,6 +342,16 @@ def me(user=Depends(users.required_user)):
 # It should return {"status": "ok"}, so we can check the server is running.
 # Hint: look at how /ask is written above, but use @app.get instead of @app.post.
 # ---------------------------------------------------------------------------
+@app.get("/client-ip")
+def show_client_ip(http: Request):
+    # Shows YOU the address the rate limit sees for you, and the raw X-Forwarded-For header it came from.
+    # Only the caller's own information, so it's safe to show. Used to check how Cloud Run fills the header.
+    return {
+        "ip": ratelimit.client_ip(http.headers, http.client.host if http.client else None),
+        "x_forwarded_for": http.headers.get("x-forwarded-for"),
+    }
+
+
 @app.get("/health")
 def health():
     return {

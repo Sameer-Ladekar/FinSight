@@ -16,7 +16,10 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     finsight_env: str = "local"     # which environment we're in (local, dev, prod)
-    requests_per_minute: int = 20   # rate limit for questions
+    # Rate limits for questions (see ratelimit.py).
+    visitor_questions_per_10_min: int = 10    # logged out: per internet address (IP)
+    user_questions_per_10_min: int = 30       # logged in: per email
+    daily_question_cap: int = 300             # everyone together, per 24 hours (protects the free AI quota)
     database_url: str               # no default: FinSight can't start without it
 
     # SecretStr hides the key: printing it shows '**********' instead of the real

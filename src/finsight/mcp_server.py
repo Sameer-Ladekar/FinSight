@@ -31,6 +31,7 @@ from typing import TypedDict
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
+from finsight import ratelimit
 from finsight.config import Settings
 from finsight.graph import ALL_COMPANIES, ALL_QUARTERS, COMPANY_NAMES, REFUSAL, find_citations, retrieve
 from finsight.ingest import FILES
@@ -171,6 +172,10 @@ def ask_finsight(question: str) -> Answer:
     Research only, not investment advice.
     """
     question = check_question(question)
+    # MCP users count as one signed-in "user" (they share one API key): 30 per 10 min, plus the daily cap.
+    wait = ratelimit.question_wait_time(email="mcp-api-key")
+    if wait:
+        raise ToolError(ratelimit.too_many_message(wait) + f" (Retry after {wait} seconds.)")
 
     with quiet_prints():
         result = get_graph().invoke({"question": question, "tries": 0})
@@ -230,7 +235,18 @@ class RequireApiKey:
         if not hmac.compare_digest(given.encode(), expected.encode()):
             return await reply(send, 401, "Missing or wrong API key. Send: Authorization: Bearer <your key>",
                                extra_headers=[(b"www-authenticate", b"Bearer")])
+        # Also limit how often one internet address may call /mcp at all (searches use our database).
+        headers_text = {name.decode("latin-1"): value.decode("latin-1") for name, value in scope["headers"]}
+        ip = ratelimit.client_ip(headers_text, (scope.get("client") or [None])[0])
+        wait = mcp_http_limiter.wait_time(ip)
+        if wait:
+            return await reply(send, 429, f"Too many requests. Please wait {wait} seconds.",
+                               extra_headers=[(b"retry-after", str(wait).encode())])
         return await self.app(scope, receive, send)
+
+
+# Max MCP-over-HTTP requests per minute from one internet address (tools/list, searches, questions...).
+mcp_http_limiter = ratelimit.RateLimiter(60, 60)
 
 
 async def reply(send, status, message, extra_headers=()):

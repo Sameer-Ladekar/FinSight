@@ -8,6 +8,12 @@ What we measure for each question:
   correct    - does the answer contain the expected number?
   cited      - does the answer cite a page that really contains that number?
   refused    - did it refuse when it should (and NOT refuse when it shouldn't)?
+  declined   - for advice / unknown company / future quarter / off-topic (expected = DECLINE):
+               it must refuse, OR reply without any figures (a friendly "I can only help with..." is fine)
+
+Questions whose expected number is CALCULATED by FinSight (growth %, a value converted to ₹ crore) have
+no page in the CSV: that number isn't printed anywhere, so only "correct" and "refused" are checked.
+The "check" column says how each expected number was verified against the filings.
 """
 
 import csv
@@ -18,7 +24,7 @@ from pathlib import Path
 import httpx2   # the library Gemini uses for internet calls
 from google.genai import errors
 
-from finsight.graph import REFUSAL, build_graph
+from finsight.graph import REFUSAL, build_graph, find_numbers
 
 QUESTIONS_FILE = Path(__file__).resolve().parents[2] / "eval" / "questions.csv"
 
@@ -61,6 +67,15 @@ def score(row, result):
     # Questions FinSight must refuse: the only thing that matters is that it refused.
     if row["expected"] == "REFUSE":
         return {"refused_ok": refused}
+
+    # Questions FinSight must not answer with figures: a refusal, or a reply with no numbers in it.
+    # (find_numbers ignores quarter names like "Q4 FY27", so "I have no data for Q4 FY27" still counts.)
+    if row["expected"] == "DECLINE":
+        return {"declined": refused or not find_numbers(answer)}
+
+    # A calculated number (growth %, converted value) isn't printed on any page: check only the answer.
+    if not row["page"]:
+        return {"correct": row["expected"] in answer, "refused_ok": not refused}
 
     # The same number is often printed on more than one page (e.g. a headline AND
     # a table), so any page that really contains the number counts.
@@ -118,7 +133,7 @@ def main():
 
     # --- Scorecard ---------------------------------------------------------
     print("\nSCORECARD")
-    for metric in ["retrieved", "correct", "cited", "refused_ok"]:
+    for metric in ["retrieved", "correct", "cited", "refused_ok", "declined"]:
         scored = [checks[metric] for row, checks, s in results if metric in checks]
         print(f"  {metric:<11} {sum(scored):>2}/{len(scored)}")
 

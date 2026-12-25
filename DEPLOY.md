@@ -263,6 +263,27 @@ gcloud run deploy finsight-api --source . --region asia-south1 --update-secrets 
 
 ---
 
+## 7. Rate limits
+
+Questions (`/ask/stream`, `/ask` and MCP `ask_finsight`) are limited, to protect the free Gemini/Groq quota:
+
+| Who | Limit | Setting |
+|---|---|---|
+| Logged out, per internet address (**last** `X-Forwarded-For` entry, the one Google adds; earlier entries can be forged) | 10 per 10 min | `VISITOR_QUESTIONS_PER_10_MIN` |
+| Logged in, per email (MCP counts as one user) | 30 per 10 min | `USER_QUESTIONS_PER_10_MIN` |
+| Everyone together | 300 per 24 h | `DAILY_QUESTION_CAP` |
+
+`GET /client-ip` shows the address the limit sees for you and the raw header (to check on the live service).
+
+Over a limit the API answers **429** with a `Retry-After` header and a friendly message (shown on the website).
+
+**Note: the counts are kept in memory, per instance.** Cloud Run runs up to 2 instances (`max-instances 2`),
+each with its own counts, so the real limits can be up to **2x** these numbers. A restart (new deploy, or
+scaling to zero) resets them. To change a limit without code:
+`gcloud run services update finsight-api --region asia-south1 --update-env-vars "DAILY_QUESTION_CAP=200"`
+
+---
+
 ## Settings reference
 
 | Setting | Where | Example |

@@ -26,3 +26,16 @@ fake_embed = types.ModuleType("finsight.embed")
 fake_embed.semantic_search = lambda *args, **kwargs: []
 fake_embed.rerank = lambda question, pages, keep=3: pages[:keep]
 sys.modules["finsight.embed"] = fake_embed
+
+
+# 3. Fresh rate-limit counts for every test, so one test's questions never block the next test.
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def fresh_rate_limits():
+    from finsight import mcp_server, ratelimit
+    ratelimit.visitors = ratelimit.RateLimiter(10, ratelimit.TEN_MINUTES)
+    ratelimit.users = ratelimit.RateLimiter(30, ratelimit.TEN_MINUTES)
+    ratelimit.daily = ratelimit.RateLimiter(300, ratelimit.ONE_DAY)
+    mcp_server.mcp_http_limiter = ratelimit.RateLimiter(60, 60)

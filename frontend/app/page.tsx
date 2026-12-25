@@ -131,6 +131,12 @@ export default function Home() {
         fail("Please check your question: " + (body.detail?.[0]?.msg ?? "it isn't valid."));
         return;
       }
+      // 429 = too many questions in a short time (the API's rate limit). Its message says how long to wait.
+      if (response.status === 429) {
+        const body = await response.json();
+        fail(body.detail ?? "Too many questions. Please wait a minute and try again.");
+        return;
+      }
       if (!response.ok || !response.body) {
         fail(`Something went wrong (error ${response.status}). Please try again.`);
         return;
