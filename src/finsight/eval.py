@@ -21,6 +21,7 @@ import statistics
 import time
 from pathlib import Path
 
+import httpx    # the library our Groq code uses
 import httpx2   # the library Gemini uses for internet calls
 from google.genai import errors
 
@@ -43,6 +44,9 @@ def is_gemini_busy(error):
     # 503 = "overloaded / high demand", 500 = server hiccup, 429 = "too many requests".
     # A network problem (Gemini didn't answer in time, or the connection dropped) counts as busy too.
     if isinstance(error, httpx2.TransportError):
+        return True
+    # Groq (the backup AI) can be busy at the same moment: its "429 Too Many Requests" counts as busy too.
+    if isinstance(error, httpx.HTTPStatusError) and error.response.status_code in (429, 500, 503):
         return True
     return isinstance(error, errors.APIError) and error.code in (429, 500, 503)
 
