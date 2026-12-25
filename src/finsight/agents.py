@@ -466,15 +466,19 @@ def calculate(facts, metric):
             elif all(to_crore(f["value"], f["unit"]) is not None for f in in_quarter):
                 # Different rupee units (crore, million, billion): convert all to ₹ crore first.
                 ranked = sorted(in_quarter, key=lambda f: to_crore(f["value"], f["unit"]), reverse=True)
-                parts = []
+                parts, converted_names = [], []
                 for f in ranked:
                     if same_unit(f["unit"]) == "₹crore":
                         parts.append(f"{f['ticker']} (₹{f['value']} crore)")
                     else:
                         converted = show_crore(to_crore(f["value"], f["unit"]))
                         numbers.append(converted)
-                        parts.append(f"{f['ticker']} (₹{converted} crore, converted to ₹ crore, calculated)")
+                        converted_names.append(f["ticker"])
+                        parts.append(f"{f['ticker']} (₹{converted} crore, converted from {format_value(f['value'], f['unit'])})")
                 lines.append(f"{quarter}: ranking by {metric}, highest first: {', '.join(parts)}.")
+                # Say exactly WHICH values were converted, so the answer doesn't claim "all figures calculated".
+                lines.append(f"Converted to ₹ crore by FinSight (the filings report them in another unit): "
+                             f"{', '.join(converted_names)}. All other values are exactly as reported.")
             else:
                 units = ", ".join(f"{f['ticker']} in {f['unit']}" for f in in_quarter)
                 lines.append(f"{quarter}: no ranking, the units are not comparable ({units}).")
@@ -488,9 +492,13 @@ WRITER_PROMPT = """You are FinSight, a research assistant for Indian listed comp
 Answer the question in 2 to 4 sentences, using ONLY the facts and calculations below.
 Rules:
 - After every number from the FACTS, add its citation exactly as given, e.g. [TCS Q1 FY27, page 1].
-- Copy numbers exactly. Calculated numbers have no citation: write them exactly as given and say they are calculated.
+- Copy numbers exactly. Calculated numbers (like growth %) have no citation: write them exactly as given and
+  say they are calculated.
 - When you use a converted number, also give the original value with its citation,
   e.g. "₹24,752.7 crore (converted from ₹247,527 million [WIPRO Q2 FY27, page 8])".
+- If values were converted, end with one short sentence naming ONLY those companies, e.g.
+  "Wipro and Tech Mahindra report in ₹ million, so their figures were converted to ₹ crore."
+  Never say that all figures were calculated or converted.
 - If a fact is MISSING, say it is missing. Never name a winner if any number is missing.
 - Never give investment advice or say whether to buy, sell or hold.
 

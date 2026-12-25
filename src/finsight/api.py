@@ -14,7 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from finsight.agents import format_value, route_question
+from finsight.agents import format_value, route_question, same_unit, show_crore, to_crore
 from finsight.config import Settings
 from finsight.graph import REFUSAL, build_graph, find_citations
 from finsight.ingest import FILES, RAW_DIR
@@ -70,11 +70,20 @@ def extra_fields(state):
         facts = []
         for f in state["facts"]:
             found = f["verified"]
+            value, original = None, None
+            if found:
+                value = format_value(f["value"], f["unit"])                        # e.g. "₹73,188 crore"
+                # Rupee amounts in another unit (₹ million, ₹ billion) are shown in ₹ crore too, so all rows
+                # can be compared at a glance; the filing's own number goes in "original" (shown small).
+                crore = to_crore(f["value"], f["unit"])
+                if crore is not None and same_unit(f["unit"]) != "₹crore":
+                    value, original = f"₹{show_crore(crore)} crore", value
             facts.append({
                 "ticker": f["ticker"],
                 "quarter": f["quarter"],
                 "metric": f["metric"],
-                "value": format_value(f["value"], f["unit"]) if found else None,   # e.g. "₹73,188 crore"
+                "value": value,
+                "original": original,          # e.g. "₹247,527 million", or None if no conversion was needed
                 "page": f["page"] if found else None,
                 "url": filing_url(f["ticker"], f["quarter"], f["page"]) if found else None,
             })

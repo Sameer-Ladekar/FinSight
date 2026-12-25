@@ -37,9 +37,10 @@ RULES = """You are FinSight, a research assistant for Indian listed companies.
 REFUSAL = "I couldn't find that in the documents I have."
 MAX_TRIES = 2
 
-# Give up on a Gemini call after 60 seconds (the number is in milliseconds).
-# Without this, a stuck connection waits forever and our retries never get a chance.
-GEMINI_TIMEOUT_MS = 60_000
+# Give up on a Gemini call after 20 seconds (the number is in milliseconds). A normal answer takes
+# 1-10 s, so 20 s means it's stuck; then we ask Groq instead of keeping the user waiting.
+GEMINI_TIMEOUT_MS = 20_000
+GROQ_TIMEOUT_S = 60      # Groq is our last option, so give it more time
 
 # Errors that mean "Gemini is busy or slow right now, try again later" (not a bug in our code):
 #   ServerError    - Gemini said 503 "overloaded" or 500
@@ -236,8 +237,8 @@ def ask_llm(prompt, json_output=False):
     """
     Ask an AI model and return (answer_text, name_of_the_model_that_answered).
 
-    Normally Gemini answers. Gemini is sometimes overloaded (503) or too slow (timeout):
-      - with a Groq key:    try Gemini again ONCE after 5 seconds, then ask Groq instead
+    Normally Gemini answers. Gemini is sometimes overloaded (503) or too slow (no answer in 20 s):
+      - with a Groq key:    ask Groq straight away (no waiting, no second try)
       - without a Groq key: try Gemini up to 3 times, 20 seconds apart (the old way)
 
     json_output=True asks for a JSON-only reply (used by the multi-agent path in agents.py).
@@ -245,7 +246,7 @@ def ask_llm(prompt, json_output=False):
     settings = Settings()
     has_groq = settings.groq_api_key is not None
 
-    tries, wait = (2, 5) if has_groq else (3, 20)
+    tries, wait = (1, 0) if has_groq else (3, 20)
     for attempt in range(tries):
         try:
             return ask_gemini_once(prompt, json_output, settings), settings.llm_model
@@ -257,7 +258,7 @@ def ask_llm(prompt, json_output=False):
             print(f"  Gemini is busy, trying again in {wait} seconds...")
             time.sleep(wait)
 
-    print(f"  Gemini is still busy, asking Groq ({settings.groq_model}) instead...")
+    print(f"  Gemini is busy or slow, asking Groq ({settings.groq_model}) instead...")
     return ask_groq_once(prompt, json_output, settings), settings.groq_model
 
 
@@ -292,7 +293,7 @@ def ask_groq_once(prompt, json_output, settings):
         GROQ_URL,
         json=body,
         headers={"Authorization": "Bearer " + settings.groq_api_key.get_secret_value()},
-        timeout=GEMINI_TIMEOUT_MS / 1000,  # httpx wants seconds
+        timeout=GROQ_TIMEOUT_S,
     )
     response.raise_for_status()         # stop with an error on 4xx/5xx (e.g. a wrong key or model name)
     return response.json()["choices"][0]["message"]["content"].strip()

@@ -54,6 +54,10 @@ export default function Turn({ turn }: { turn: TurnType }) {
                       <td className="py-1.5 pr-3 text-zinc-700">{fact.quarter}</td>
                       <td className="py-1.5 pr-3 text-zinc-900">
                         {fact.value ?? <span className="italic text-zinc-400">not found</span>}
+                        {/* If we converted it to ₹ crore, show the filing's own number underneath, small and grey */}
+                        {fact.original && (
+                          <div className="text-xs text-zinc-400">reported as {fact.original}</div>
+                        )}
                       </td>
                       <td className="py-1.5">
                         {fact.url ? (

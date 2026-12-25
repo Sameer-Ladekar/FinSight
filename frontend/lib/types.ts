@@ -17,6 +17,7 @@ export type Fact = {
   quarter: string;
   metric: string;
   value: string | null;
+  original?: string | null; // the filing's own number if we converted it to ₹ crore, e.g. "₹247,527 million"
   page: number | null;
   url: string | null;
 };
